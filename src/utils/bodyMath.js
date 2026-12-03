@@ -90,11 +90,30 @@ export function calculateGestureGeometry(pose, wasHandsTogether = false, motion 
     !movedFromCharge &&
     !motion.forwardSurge
 
-  const thrustForward = inChestZone &&
+  const legacyThrust = inChestZone &&
     outOfHipZone &&
     wristsPaired &&
     !armsAtSides &&
     !stillHoldingChargeCup
+
+  // Front-facing 2D webcam thrust: pushing toward the camera barely changes (x, y), so once the
+  // charge is >= 25% any ONE of these three cues after leaving the hip counts as a thrust.
+  let webcamThrust = false
+  if ((motion.chargePercent ?? 0) >= 25 && !armsAtSides && wristDist <= 1.5 * shoulderWidth) {
+    const anchor = motion.chargeOrigin
+    // 1) both wrists rise to chest/shoulder height (ignored if the charge cup was already at chest height)
+    const anchorInChest = anchor ? Math.abs(anchor.y - shoulderMid.y) < 0.55 * shoulderWidth : false
+    const nearChest = Math.abs(wristMid.y - shoulderMid.y) < 0.55 * shoulderWidth && !anchorInChest
+    // 2) wrists push toward the camera in Z-depth (smaller z = closer)
+    const wristZ = ((lw.z ?? 0) + (rw.z ?? 0)) * 0.5
+    const shoulderZ = ((ls.z ?? 0) + (rs.z ?? 0)) * 0.5
+    const zPush = wristZ < shoulderZ - 0.10
+    // 3) wrists move quickly away from the charging hip spot
+    const leftAnchor = anchor ? Math.hypot(wristMid.x - anchor.x, wristMid.y - anchor.y) > 0.14 * shoulderWidth : false
+    webcamThrust = nearChest || zPush || leftAnchor
+  }
+
+  const thrustForward = legacyThrust || webcamThrust
 
   const pullBackToHip = handsTogether &&
     wristMid.y >= shoulderMid.y - 0.15 * shoulderWidth &&

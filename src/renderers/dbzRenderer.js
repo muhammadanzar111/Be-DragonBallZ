@@ -57,7 +57,7 @@ export function renderDbzArena(ctx, width, height, fighters, mirror = false, tic
   fighters.forEach((fighter) => {
     if (!fighter?.handCenter) return
     if (fighter.state === 'CHARGING') drawChargeSphere(ctx, width, height, fighter, tick, dt, mirror)
-    if (fighter.state === 'FIRING' || fighter.state === 'RECOVER') drawPlasmaBeam(ctx, width, height, fighter, tick, mirror)
+    if (fighter.state === 'FIRING' || fighter.state === 'RECOVER') drawKamehamehaBeam(ctx, width, height, fighter, tick, mirror)
     if (fighter.state === 'FIRING') drawFiringScreenEdgeFlash(ctx, width, height, fighter, tick)
 
     if (fighter.splashTimer > 0 && fighter.isSuperSaiyan) {
@@ -65,7 +65,9 @@ export function renderDbzArena(ctx, width, height, fighters, mirror = false, tic
         isSuperSaiyan: true,
         subtitle: `Player ${fighter.id + 1} broke the limit`,
       })
-    } else if ((fighter.state === 'CHARGING' || fighter.state === 'FIRING') && fighter.comicCallout) {
+    } else if (fighter.state === 'FIRING') {
+      drawCenteredCallout(ctx, width, 'HAAAA!', tick)
+    } else if (fighter.state === 'CHARGING' && fighter.comicCallout) {
       drawCenteredCallout(ctx, width, fighter.comicCallout, tick)
     }
   })
@@ -162,7 +164,7 @@ function drawChargeSphere(ctx, width, height, fighter, tick, dt, mirror) {
   ctx.restore()
 }
 
-function drawPlasmaBeam(ctx, width, height, fighter, tick, mirror) {
+function drawKamehamehaBeam(ctx, width, height, fighter, tick, mirror) {
   const lw = fighter.pose?.[15]
   const rw = fighter.pose?.[16]
   const wristMid = lw && rw
@@ -199,8 +201,8 @@ function drawPlasmaBeam(ctx, width, height, fighter, tick, mirror) {
   }
 
   ctx.globalAlpha = isRecover ? Math.pow(taper, 0.85) : 1
-  strokeWave(ctx, start, end, direction, perpendicular, 90 * widthScale, 14 * waveAmpScale, tick, 'rgba(29,78,216,0.74)')
-  strokeWave(ctx, start, end, direction, perpendicular, 46 * widthScale, 8 * waveAmpScale, tick, 'rgba(34,211,238,0.96)')
+  strokeWave(ctx, start, end, direction, perpendicular, 95 * widthScale, 14 * waveAmpScale, tick, 'rgba(29,78,216,0.74)')
+  strokeWave(ctx, start, end, direction, perpendicular, 48 * widthScale, 8 * waveAmpScale, tick, 'rgba(34,211,238,0.96)')
   if (!isRecover || taper > 0.2) {
     strokeWave(ctx, start, end, direction, perpendicular, Math.max(1.2, 18 * widthScale), 2.5 * waveAmpScale, tick, 'rgba(255,255,255,0.98)')
   }

@@ -4,7 +4,7 @@ const clamp = (value, min, max) => Math.min(max, Math.max(min, value))
 const RECOVER_SECONDS = 0.6
 const CHARGE_SECONDS = 3.5
 const MIN_FIRE_CHARGE = 25
-const RELEASE_GRACE_SECONDS = 0.35
+const RELEASE_GRACE_SECONDS = 0.45
 const TRANSFORM_SECONDS = 1.35
 const AURA_SECONDS = 16
 const SPLASH_SECONDS = 1.5
@@ -28,7 +28,7 @@ export class FighterStateMachine {
       charge: 0,
       fireTimer: 0,
       fireElapsed: 0,
-      maxFireDuration: 1.8,
+      maxFireDuration: 2.0,
       recoverTimer: 0,
       releaseGraceTimer: 0,
       chargeOrigin: null,
@@ -55,6 +55,25 @@ export class FighterStateMachine {
 
   reset() {
     this.fighters = [this.createEmptyState(0), this.createEmptyState(1)]
+  }
+
+  /** Test hook (Spacebar): instantly puts a fighter into a full-power FIRING state. */
+  forceFire(slot = 0, seconds = 3.0) {
+    const fighter = this.fighters[slot]
+    if (!fighter) return null
+    fighter.state = 'FIRING'
+    fighter.charge = 100
+    fighter.maxFireDuration = seconds
+    fighter.fireTimer = seconds
+    fighter.fireElapsed = 0
+    fighter.recoverTimer = 0
+    fighter.releaseGraceTimer = 0
+    fighter.chargeOrigin = null
+    fighter.beamAlpha = 1
+    fighter.comicCallout = 'HAAAA!'
+    if (!fighter.handCenter) fighter.handCenter = { x: 0.5, y: 0.55 }
+    this.syncHud(fighter, slot, { handsTogether: true, thrustForward: true, openPalms: true, formPercent: 100 })
+    return fighter
   }
 
   update(poses = [], framingList = [], mirror = true, deltaSeconds = 1 / 30) {
@@ -104,6 +123,7 @@ export class FighterStateMachine {
       const geometry = calculateGestureGeometry(pose, fighter.checklist.handsTogether, {
         forwardSurge: canSurgeRelease && (wristVelocity > 0.025 || depthSurge),
         chargeOrigin: fighter.state === 'CHARGING' ? fighter.chargeOrigin : null,
+        chargePercent: fighter.state === 'CHARGING' ? fighter.charge : 0,
       })
 
       if (!geometry) {
@@ -186,7 +206,7 @@ export class FighterStateMachine {
       } else if (fighter.state === 'CHARGING' && fighter.charge >= MIN_FIRE_CHARGE && thrustForward) {
         // Immediate 1-frame transition from CHARGING -> FIRING
         fighter.state = 'FIRING'
-        fighter.maxFireDuration = 1.8 + (fighter.charge / 100) * 2.2
+        fighter.maxFireDuration = 2.0 + (fighter.charge / 100) * 2.0
         fighter.fireTimer = fighter.maxFireDuration
         fighter.fireElapsed = 0
         fighter.releaseGraceTimer = 0
@@ -220,7 +240,7 @@ export class FighterStateMachine {
       } else if (fighter.state === 'CHARGING') {
         fighter.chargePoseFrames = 0
         if (fighter.charge >= MIN_FIRE_CHARGE && fighter.releaseGraceTimer > 0) {
-          // 0.35s release grace window mid-swing so fast thrusts never cancel charge to 0 before reaching chest
+          // 0.45s release grace window mid-swing so fast thrusts never cancel charge to 0 before reaching chest
           fighter.releaseGraceTimer = Math.max(0, fighter.releaseGraceTimer - dt)
           fighter.comicCallout = getChargeCallout(fighter.charge)
         } else if (fighter.charge < MIN_FIRE_CHARGE) {
@@ -397,7 +417,7 @@ export class FighterStateMachine {
       : fighter.state === 'FIRING'
         ? Math.max(0, (fighter.fireTimer / Math.max(0.1, fighter.maxFireDuration)) * 100)
         : fighter.state === 'RECOVER'
-          ? fighter.beamAlpha * 100
+          ? 0
           : fighter.powerState === 'POWERING_UP'
             ? (fighter.powerHoldSeconds / TRANSFORM_SECONDS) * 100
             : fighter.isSuperSaiyan

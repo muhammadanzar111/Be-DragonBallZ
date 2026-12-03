@@ -76,6 +76,34 @@ function App() {
 
   useEffect(() => { dbzAudio.muted = isMuted }, [isMuted])
 
+  // Spacebar = instant test trigger: 100% charge, FIRING, 3.0s beam (works alongside live hand tracking)
+  useEffect(() => {
+    if (!sessionActive || paused) return undefined
+    const onKeyDown = (event) => {
+      if (event.code !== 'Space' && event.key !== ' ') return
+      if (event.repeat) return
+      const tag = event.target?.tagName
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || event.target?.isContentEditable) return
+      event.preventDefault()
+      const fighter = stateMachineRef.current.forceFire(0, 3.0)
+      if (!fighter) return
+      const previous = fightersRef.current[0]
+      fightersRef.current = [
+        { ...fighter, pose: previous?.pose ?? null, framing: previous?.framing ?? null },
+        fightersRef.current[1],
+      ]
+      audioStateRef.current = { ...audioStateRef.current, state: 'FIRING' }
+      dbzAudio.playKamehamehaBlast()
+      hudSnapshotRef.current = {
+        ...hudSnapshotRef.current,
+        combat: { state: 'FIRING', charge: 100, transformed: Boolean(fighter.isSuperSaiyan) },
+        playerHud: fighter.hud || hudSnapshotRef.current.playerHud,
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [sessionActive, paused])
+
   // 60ms throttled HUD snapshot sync
   useEffect(() => {
     if (!sessionActive || paused) return undefined
