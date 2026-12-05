@@ -67,56 +67,44 @@ export function calculateGestureGeometry(pose, wasHandsTogether = false, motion 
   const armsAtSides = wristDist >= shoulderWidth * 0.95 &&
     lw.y > shoulderMid.y + torsoHeight * 0.85 &&
     rw.y > shoulderMid.y + torsoHeight * 0.85
+  const charging = Boolean(motion.chargeOrigin)
   const handsTogether = !armsAtSides &&
-    (wristDist < shoulderWidth * 0.95 || (wasHandsTogether && wristDist <= shoulderWidth * 1.15))
+    (wristDist < shoulderWidth * 0.95 || (wasHandsTogether && wristDist <= shoulderWidth * (charging ? 1.35 : 1.15)))
 
   const leftElbowAngle = jointAngle(ls, le, lw)
   const rightElbowAngle = jointAngle(rs, re, rw)
 
-  // Upper torso / chest zone in normalized coords relative to shoulderWidth
+  // Upper torso / chest zone (kept for HUD / debugging only: raising the cup is NOT a thrust any more)
   const inChestZone = wristMid.y >= shoulderMid.y - 0.35 * shoulderWidth &&
     wristMid.y <= shoulderMid.y + 0.65 * shoulderWidth
-  const centeredFromHip = Math.abs(wristMid.x - shoulderMid.x) < 0.45 * shoulderWidth
-  const movedFromCharge = Boolean(motion.chargeOrigin) &&
-    distance(wristMid, motion.chargeOrigin) > 0.12 * shoulderWidth
-  const outOfHipZone = centeredFromHip || movedFromCharge
-  const wristsPaired = wristDist < 1.35 * shoulderWidth
 
-  // Keep hip-pullback & tucked-cup stances charging until hands move > 0.12*sw or extend forward
-  const elbowsTucked = leftElbowAngle < 115 && rightElbowAngle < 115
-  const stillHoldingChargeCup = handsTogether &&
-    wristMid.y >= shoulderMid.y + 0.22 * shoulderWidth &&
-    elbowsTucked &&
-    !movedFromCharge &&
-    !motion.forwardSurge
+  const chargePercent = motion.chargePercent ?? 0
+  const anchor = motion.chargeOrigin
+  const wristZ = ((lw.z ?? 0) + (rw.z ?? 0)) * 0.5
+  const shoulderZ = ((ls.z ?? 0) + (rs.z ?? 0)) * 0.5
+  const relZ = wristZ - shoulderZ
 
-  const legacyThrust = inChestZone &&
-    outOfHipZone &&
-    wristsPaired &&
+  // A real release = a deliberate throw. Lifting / carrying the orb around is never a release.
+  // (a) both arms straighten while the hands are raised above the hip line (side-on view)
+  const armsStraight = leftElbowAngle > 140 && rightElbowAngle > 140
+  const handsRaised = wristMid.y < hipMid.y - 0.12 * torsoHeight
+  const extended = armsStraight && handsRaised
+  // (b) hands push toward the camera, measured against the depth they had while charging
+  const zPush = motion.chargeZBase != null && relZ < motion.chargeZBase - 0.14
+  // (c) hands travel far from the charge spot AND are moving fast
+  const farFromAnchor = anchor ? distance(wristMid, anchor) > 0.5 * shoulderWidth : false
+  // moving up/out only: dropping the hands back down toward the hip is never a throw
+  const notDropping = anchor ? wristMid.y < anchor.y + 0.15 * shoulderWidth : false
+  const fastAway = farFromAnchor && notDropping && motion.forwardSurge === true
+
+  const thrustForward = chargePercent >= 25 &&
     !armsAtSides &&
-    !stillHoldingChargeCup
+    wristDist <= 1.5 * shoulderWidth &&
+    (extended || zPush || fastAway)
 
-  // Front-facing 2D webcam thrust: pushing toward the camera barely changes (x, y), so once the
-  // charge is >= 25% any ONE of these three cues after leaving the hip counts as a thrust.
-  let webcamThrust = false
-  if ((motion.chargePercent ?? 0) >= 25 && !armsAtSides && wristDist <= 1.5 * shoulderWidth) {
-    const anchor = motion.chargeOrigin
-    // 1) both wrists rise to chest/shoulder height (ignored if the charge cup was already at chest height)
-    const anchorInChest = anchor ? Math.abs(anchor.y - shoulderMid.y) < 0.55 * shoulderWidth : false
-    const nearChest = Math.abs(wristMid.y - shoulderMid.y) < 0.55 * shoulderWidth && !anchorInChest
-    // 2) wrists push toward the camera in Z-depth (smaller z = closer)
-    const wristZ = ((lw.z ?? 0) + (rw.z ?? 0)) * 0.5
-    const shoulderZ = ((ls.z ?? 0) + (rs.z ?? 0)) * 0.5
-    const zPush = wristZ < shoulderZ - 0.10
-    // 3) wrists move quickly away from the charging hip spot
-    const leftAnchor = anchor ? Math.hypot(wristMid.x - anchor.x, wristMid.y - anchor.y) > 0.14 * shoulderWidth : false
-    webcamThrust = nearChest || zPush || leftAnchor
-  }
-
-  const thrustForward = legacyThrust || webcamThrust
-
+  // Orb stays alive from hip up to just under the chin; while already charging allow even a bit higher
   const pullBackToHip = handsTogether &&
-    wristMid.y >= shoulderMid.y - 0.15 * shoulderWidth &&
+    wristMid.y >= shoulderMid.y - (charging ? 0.45 : 0.15) * shoulderWidth &&
     !thrustForward
 
   return {
@@ -134,6 +122,7 @@ export function calculateGestureGeometry(pose, wasHandsTogether = false, motion 
     thrustForward,
     chestHeight: inChestZone,
     forwardSurge: motion.forwardSurge === true,
+    relZ,
   }
 }
 
@@ -273,6 +262,21 @@ export function drawTrackingOverlay(ctx, width, height, poses, mirror = false) {
       ctx.moveTo(screenA.x, screenA.y)
       ctx.lineTo(screenB.x, screenB.y)
       ctx.stroke()
+    })
+  })
+  // Twinkling star dots on the main joints (constellation look)
+  const t = (typeof performance !== 'undefined' ? performance.now() : 0) / 1000
+  ctx.globalCompositeOperation = 'lighter'
+  poses.forEach((pose, p) => {
+    ;[11, 12, 13, 14, 23, 24, 25, 26].forEach((idx, k) => {
+      const joint = pose[idx]
+      if (!isVisible(joint, 0.3)) return
+      const point = toScreen(joint, width, height, mirror)
+      const twinkle = 0.45 + 0.55 * Math.pow(Math.max(0, Math.sin(t * 2.2 + k * 1.7 + p)), 2)
+      ctx.fillStyle = `rgba(210,240,255,${0.35 + twinkle * 0.5})`
+      ctx.beginPath()
+      ctx.arc(point.x, point.y, 1.6 + twinkle * 1.4, 0, Math.PI * 2)
+      ctx.fill()
     })
   })
   ctx.restore()

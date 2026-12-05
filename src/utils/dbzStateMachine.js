@@ -32,6 +32,7 @@ export class FighterStateMachine {
       recoverTimer: 0,
       releaseGraceTimer: 0,
       chargeOrigin: null,
+      chargeZBase: null,
       isSuperSaiyan: false,
       auraTimer: 0,
       splashTimer: 0,
@@ -124,6 +125,7 @@ export class FighterStateMachine {
         forwardSurge: canSurgeRelease && (wristVelocity > 0.025 || depthSurge),
         chargeOrigin: fighter.state === 'CHARGING' ? fighter.chargeOrigin : null,
         chargePercent: fighter.state === 'CHARGING' ? fighter.charge : 0,
+        chargeZBase: fighter.state === 'CHARGING' ? fighter.chargeZBase : null,
       })
 
       if (!geometry) {
@@ -230,6 +232,10 @@ export class FighterStateMachine {
             y: fighter.chargeOrigin.y + (handCenter.y - fighter.chargeOrigin.y) * Math.min(1, dt * 1.5),
           }
         }
+        // Depth baseline while cupped (slow follow) so a Z-push is measured against it
+        fighter.chargeZBase = fighter.chargeZBase == null
+          ? geometry.relZ
+          : fighter.chargeZBase + (geometry.relZ - fighter.chargeZBase) * Math.min(1, dt * 2)
         if (fighter.state === 'CHARGING' || fighter.chargePoseFrames >= 2) {
           fighter.state = 'CHARGING'
           fighter.charge = Math.min(100, fighter.charge + (100 / CHARGE_SECONDS) * dt)
@@ -262,6 +268,7 @@ export class FighterStateMachine {
         fighter.comicCallout = ''
       }
 
+      if (fighter.state !== 'CHARGING') fighter.chargeZBase = null
       fighter.previousWristMid = wristMid
       fighter.previousWristZ = wristZ
       const effectiveThrust = thrustForward || fighter.state === 'FIRING'
@@ -354,7 +361,7 @@ export class FighterStateMachine {
 
   decayCharge(fighter, dt, rapid) {
     fighter.state = 'READY'
-    fighter.charge = Math.max(0, fighter.charge - dt * (rapid ? 180 : 32))
+    fighter.charge = Math.max(0, fighter.charge - dt * (rapid ? 90 : 32))
     fighter.chargeOrigin = null
     fighter.releaseGraceTimer = 0
     fighter.comicCallout = ''
