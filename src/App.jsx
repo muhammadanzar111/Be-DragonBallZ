@@ -336,6 +336,14 @@ function App() {
     setPlayerCount(0)
   }
 
+  const canFullscreen = typeof document !== 'undefined' && Boolean(document.fullscreenEnabled || document.webkitFullscreenEnabled)
+
+  function enterFullscreen() {
+    const stage = document.querySelector('.camera-stage')
+    const request = stage?.requestFullscreen || stage?.webkitRequestFullscreen
+    request?.call(stage)
+  }
+
   function handleUpload(event) {
     const file = event.target.files?.[0]
     if (!file) return
@@ -407,13 +415,15 @@ function App() {
               <button className="icon-button small-tool" onClick={() => setMirror((value) => !value)} title="Toggle mirrored camera">
                 <RotateCcw size={15} />
               </button>
-              <button className="icon-button small-tool" onClick={() => document.querySelector('.camera-stage')?.requestFullscreen?.()} title="Fullscreen">
-                <Maximize2 size={15} />
-              </button>
+              {canFullscreen && (
+                <button className="icon-button small-tool" onClick={enterFullscreen} title="Fullscreen">
+                  <Maximize2 size={15} />
+                </button>
+              )}
             </div>
           </div>
 
-          <div className="camera-stage relative overflow-hidden">
+          <div className="camera-stage">
             <video
               ref={videoRef}
               className={`camera-video ${sourceType === 'camera' && mirror ? 'mirrored' : ''}`}
@@ -423,49 +433,33 @@ function App() {
             />
             <canvas ref={canvasRef} className="camera-overlay" aria-hidden="true" />
 
-            {/* Top-Right PLAYER 1 Gaming HUD Card */}
+            {/* Top-Right PLAYER 1 Gaming HUD Card (plain CSS: no framework needed, works on older iOS Safari) */}
             <section
-              className="absolute top-3 right-3 z-20 w-56 max-w-[calc(100%-1.5rem)] box-border rounded-xl bg-slate-900/75 backdrop-blur-md border border-slate-700/60 p-3 shadow-xl text-slate-100"
+              className={`player-hud ${sessionActive ? '' : 'hud-idle'}`}
               aria-label="Player 1 combat status"
             >
-              <div className="text-base font-black italic tracking-wide text-sky-400" style={{ fontFamily: 'Barlow Condensed, Impact, sans-serif', textShadow: '0 0 10px rgba(56,189,248,0.32)' }}>
-                {playerHud.playerLabel}
-              </div>
-              {playerHud.isSuperSaiyan && (
-                <div className="mt-0.5 text-[11px] font-extrabold uppercase tracking-wider text-amber-400">
-                  ★ SUPER SAIYAN
-                </div>
-              )}
-              <div className="mt-0.5 text-xs font-extrabold uppercase tracking-widest text-white">
-                {playerHud.stateLabel}
-              </div>
-              <div className="my-2 h-2 w-full overflow-hidden rounded-full bg-slate-800/90">
+              <div className="hud-name">{playerHud.playerLabel}</div>
+              {playerHud.isSuperSaiyan && <div className="hud-ssj">★ SUPER SAIYAN</div>}
+              <div className="hud-state">{playerHud.stateLabel}</div>
+              <div className="hud-bar">
                 <div
                   ref={playerHudBarRef}
-                  className={`h-full rounded-full bg-gradient-to-r transition-[width] duration-75 ${
-                    playerHud.barTheme === 'gold'
-                      ? 'from-amber-500 via-yellow-300 to-white'
-                      : 'from-blue-600 via-sky-400 to-white'
-                  }`}
+                  className={`hud-bar-fill ${playerHud.barTheme === 'gold' ? 'gold' : ''}`}
                   style={{ width: `${playerHud.barProgress}%` }}
                 />
               </div>
-              <ul className="space-y-1 text-xs">
+              <ul className="hud-list">
                 {GESTURE_ROWS.map(([key, label]) => {
                   const complete = playerHud.checks[key]
                   return (
-                    <li key={key} className={`flex items-center gap-2 ${complete ? 'font-medium text-slate-100' : 'text-slate-400'}`}>
-                      <span className={`w-3 text-center font-black ${complete ? 'text-emerald-400' : 'text-rose-500'}`} aria-hidden="true">
-                        {complete ? '✓' : '✗'}
-                      </span>
-                      <span className="truncate">{label}</span>
+                    <li key={key} className={complete ? 'done' : ''}>
+                      <span className="hud-mark" aria-hidden="true">{complete ? '✓' : '✗'}</span>
+                      <span className="hud-label">{label}</span>
                     </li>
                   )
                 })}
               </ul>
-              <div className="mt-2 text-xs font-extrabold tracking-wider text-sky-400">
-                FORM {playerHud.formPercent}%
-              </div>
+              <div className="hud-form">FORM {playerHud.formPercent}%</div>
             </section>
 
             <div className="scanline" />
@@ -501,9 +495,7 @@ function App() {
               </div>
             )}
             {sessionActive && playerHud.promptCaption && (
-              <div className="pointer-events-none absolute bottom-9 left-1/2 z-20 max-w-[90%] -translate-x-1/2 rounded-full border border-slate-700/60 bg-slate-950/80 px-4 py-1.5 text-center text-xs font-medium tracking-wide text-slate-100 shadow-lg backdrop-blur-md">
-                {playerHud.promptCaption}
-              </div>
+              <div className="stage-caption">{playerHud.promptCaption}</div>
             )}
             <div className="stage-bottom">
               <span>POSE MODEL&nbsp; <b>LITE GPU</b></span>
@@ -527,7 +519,7 @@ function App() {
               <button className="control-button" onClick={() => fileInputRef.current?.click()}>
                 <Upload size={14} />VIDEO
               </button>
-              <input ref={fileInputRef} type="file" accept="video/*" onChange={handleUpload} className="hidden" />
+              <input ref={fileInputRef} type="file" accept="video/*" onChange={handleUpload} hidden />
             </div>
             <div className="control-group right-controls">
               <button className="icon-button" title="Camera settings"><Settings2 size={17} /></button>
