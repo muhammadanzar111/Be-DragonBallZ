@@ -1,10 +1,10 @@
-import { calculateGestureGeometry, jointAngle } from './bodyMath.js'
+import { calculateGestureGeometry, computeHandRig, jointAngle } from './bodyMath.js'
 
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value))
-const RECOVER_SECONDS = 0.6
+const RECOVER_SECONDS = 0.8
 const CHARGE_SECONDS = 3.5
 const MIN_FIRE_CHARGE = 25
-const RELEASE_GRACE_SECONDS = 0.35
+const RELEASE_GRACE_SECONDS = 0.45
 const TRANSFORM_SECONDS = 1.35
 const AURA_SECONDS = 16
 const SPLASH_SECONDS = 1.5
@@ -28,10 +28,11 @@ export class FighterStateMachine {
       charge: 0,
       fireTimer: 0,
       fireElapsed: 0,
-      maxFireDuration: 1.8,
+      maxFireDuration: 2.0,
       recoverTimer: 0,
       releaseGraceTimer: 0,
       chargeOrigin: null,
+      chargeZBase: null,
       isSuperSaiyan: false,
       auraTimer: 0,
       splashTimer: 0,
@@ -57,11 +58,30 @@ export class FighterStateMachine {
     this.fighters = [this.createEmptyState(0), this.createEmptyState(1)]
   }
 
+  /** Test hook (Spacebar): instantly puts a fighter into a full-power FIRING state. */
+  forceFire(slot = 0, seconds = 3.0) {
+    const fighter = this.fighters[slot]
+    if (!fighter) return null
+    fighter.state = 'FIRING'
+    fighter.charge = 100
+    fighter.maxFireDuration = seconds
+    fighter.fireTimer = seconds
+    fighter.fireElapsed = 0
+    fighter.recoverTimer = 0
+    fighter.releaseGraceTimer = 0
+    fighter.chargeOrigin = null
+    fighter.beamAlpha = 1
+    fighter.comicCallout = 'HAAAA!'
+    if (!fighter.handCenter) fighter.handCenter = { x: 0.5, y: 0.55 }
+    this.syncHud(fighter, slot, { handsTogether: true, thrustForward: true, openPalms: true, formPercent: 100 })
+    return fighter
+  }
+
   update(poses = [], framingList = [], mirror = true, deltaSeconds = 1 / 30) {
     const dt = clamp(deltaSeconds || 1 / 30, 1 / 120, 0.12)
     const entries = poses.map((pose, index) => {
       const centerX = ((pose[11]?.x ?? 0.5) + (pose[12]?.x ?? 0.5)) / 2
-      return { pose, framing: framingList[index], screenX: mirror ? 1 - centerX : centerX }
+      return { pose, framing: framingList[index], index, screenX: mirror ? 1 - centerX : centerX }
     }).sort((a, b) => a.screenX - b.screenX)
 
     return [0, 1].map((slot) => {
@@ -86,7 +106,7 @@ export class FighterStateMachine {
           }
         }
         this.syncHud(fighter, slot)
-        return { ...fighter, pose: null, framing: null }
+        return { ...fighter, pose: null, framing: null, poseIndex: -1 }
       }
 
       const { pose, framing } = entry
@@ -104,6 +124,8 @@ export class FighterStateMachine {
       const geometry = calculateGestureGeometry(pose, fighter.checklist.handsTogether, {
         forwardSurge: canSurgeRelease && (wristVelocity > 0.025 || depthSurge),
         chargeOrigin: fighter.state === 'CHARGING' ? fighter.chargeOrigin : null,
+        chargePercent: fighter.state === 'CHARGING' ? fighter.charge : 0,
+        chargeZBase: fighter.state === 'CHARGING' ? fighter.chargeZBase : null,
       })
 
       if (!geometry) {
@@ -137,7 +159,7 @@ export class FighterStateMachine {
           ...fighter.checklist,
           formPercent: activeFiring ? 85 : 0,
         })
-        return { ...fighter, pose, framing }
+        return { ...fighter, pose, framing, poseIndex: entry.index }
       }
 
       const { handsTogether, pullBackToHip, thrustForward } = geometry
@@ -146,24 +168,12 @@ export class FighterStateMachine {
       const chargePose = handsTogether && pullBackToHip
       const handCenter = geometry.wristMid
 
-      // Aim vector from chest center through wristMid (defaults outward if wristMid is dead-center on chest)
-      const chestCenter = {
-        x: geometry.shoulderMid.x,
-        y: geometry.shoulderMid.y + geometry.torsoHeight * 0.22,
-      }
-      const handVector = {
-        x: handCenter.x - chestCenter.x,
-        y: handCenter.y - chestCenter.y,
-      }
-      const handLength = Math.hypot(handVector.x, handVector.y)
-      if (handLength > 0.035) {
-        const target = { x: handVector.x / handLength, y: handVector.y / handLength }
-        const blend = Math.min(1, dt * 18)
-        const x = fighter.beamDirection.x + (target.x - fighter.beamDirection.x) * blend
-        const y = fighter.beamDirection.y + (target.y - fighter.beamDirection.y) * blend
-        const length = Math.hypot(x, y) || 1
-        fighter.beamDirection = { x: x / length, y: y / length }
-      }
+      // Live hand rig: palm centre + aim along the arms (chest -> palms blended with forearm direction).
+      // The poses are already velocity-adaptive filtered, so the aim is applied directly: no extra lag stage.
+      const rig = computeHandRig(pose)
+      const handLength = rig ? rig.handLength : 0
+      const handVector = rig?.aim ? rig.aim : { x: 0, y: 0 }
+      if (rig?.aim) fighter.beamDirection = { x: rig.aim.x, y: rig.aim.y }
 
       const wristsSeparated = !handsTogether && geometry.wristDist > geometry.sw * 0.65
       const squatWithFistsAtHips = wristsSeparated &&
@@ -176,7 +186,7 @@ export class FighterStateMachine {
       const powerPose = squatWithFistsAtHips || raisedFlexingArms
       this.updatePowerState(fighter, powerPose, dt)
 
-      fighter.handCenter = handCenter
+      fighter.handCenter = rig?.palmCenter ?? handCenter
 
       if (fighter.state === 'FIRING') {
         fighter.beamAlpha = 1
@@ -186,15 +196,15 @@ export class FighterStateMachine {
       } else if (fighter.state === 'CHARGING' && fighter.charge >= MIN_FIRE_CHARGE && thrustForward) {
         // Immediate 1-frame transition from CHARGING -> FIRING
         fighter.state = 'FIRING'
-        fighter.maxFireDuration = 1.8 + (fighter.charge / 100) * 2.2
+        fighter.maxFireDuration = 2.0 + (fighter.charge / 100) * 2.0
         fighter.fireTimer = fighter.maxFireDuration
         fighter.fireElapsed = 0
         fighter.releaseGraceTimer = 0
         fighter.chargeOrigin = null
         fighter.beamAlpha = 1
         fighter.comicCallout = 'HAAAA!'
-        if (handLength > 0.035) {
-          fighter.beamDirection = { x: handVector.x / handLength, y: handVector.y / handLength }
+        if (handLength > 0.035 && rig?.aim) {
+          fighter.beamDirection = { x: handVector.x, y: handVector.y }
         } else {
           // Dead-center on chest defaults forward/outward horizontally
           fighter.beamDirection = { x: fighter.id === 0 ? -1 : 1, y: 0 }
@@ -210,6 +220,10 @@ export class FighterStateMachine {
             y: fighter.chargeOrigin.y + (handCenter.y - fighter.chargeOrigin.y) * Math.min(1, dt * 1.5),
           }
         }
+        // Depth baseline while cupped (slow follow) so a Z-push is measured against it
+        fighter.chargeZBase = fighter.chargeZBase == null
+          ? geometry.relZ
+          : fighter.chargeZBase + (geometry.relZ - fighter.chargeZBase) * Math.min(1, dt * 2)
         if (fighter.state === 'CHARGING' || fighter.chargePoseFrames >= 2) {
           fighter.state = 'CHARGING'
           fighter.charge = Math.min(100, fighter.charge + (100 / CHARGE_SECONDS) * dt)
@@ -220,7 +234,7 @@ export class FighterStateMachine {
       } else if (fighter.state === 'CHARGING') {
         fighter.chargePoseFrames = 0
         if (fighter.charge >= MIN_FIRE_CHARGE && fighter.releaseGraceTimer > 0) {
-          // 0.35s release grace window mid-swing so fast thrusts never cancel charge to 0 before reaching chest
+          // 0.45s release grace window mid-swing so fast thrusts never cancel charge to 0 before reaching chest
           fighter.releaseGraceTimer = Math.max(0, fighter.releaseGraceTimer - dt)
           fighter.comicCallout = getChargeCallout(fighter.charge)
         } else if (fighter.charge < MIN_FIRE_CHARGE) {
@@ -242,6 +256,7 @@ export class FighterStateMachine {
         fighter.comicCallout = ''
       }
 
+      if (fighter.state !== 'CHARGING') fighter.chargeZBase = null
       fighter.previousWristMid = wristMid
       fighter.previousWristZ = wristZ
       const effectiveThrust = thrustForward || fighter.state === 'FIRING'
@@ -255,7 +270,7 @@ export class FighterStateMachine {
         ...fighter.checklist,
         formPercent: this.formPercent(geometry, fighter.state, chargePose, effectiveThrust, openPalms, powerPose, handsTogether),
       })
-      return { ...fighter, pose, framing }
+      return { ...fighter, pose, framing, poseIndex: entry.index }
     })
   }
 
@@ -334,7 +349,7 @@ export class FighterStateMachine {
 
   decayCharge(fighter, dt, rapid) {
     fighter.state = 'READY'
-    fighter.charge = Math.max(0, fighter.charge - dt * (rapid ? 180 : 32))
+    fighter.charge = Math.max(0, fighter.charge - dt * (rapid ? 90 : 32))
     fighter.chargeOrigin = null
     fighter.releaseGraceTimer = 0
     fighter.comicCallout = ''
@@ -397,7 +412,7 @@ export class FighterStateMachine {
       : fighter.state === 'FIRING'
         ? Math.max(0, (fighter.fireTimer / Math.max(0.1, fighter.maxFireDuration)) * 100)
         : fighter.state === 'RECOVER'
-          ? fighter.beamAlpha * 100
+          ? 0
           : fighter.powerState === 'POWERING_UP'
             ? (fighter.powerHoldSeconds / TRANSFORM_SECONDS) * 100
             : fighter.isSuperSaiyan

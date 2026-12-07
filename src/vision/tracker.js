@@ -2,8 +2,8 @@ import { FilesetResolver, PoseLandmarker } from '@mediapipe/tasks-vision'
 
 const MODEL_BASE = 'https://storage.googleapis.com/mediapipe-models'
 const WASM_BASE = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3/wasm'
-const MAX_INFERENCE_WIDTH = 640
-const MAX_INFERENCE_HEIGHT = 360
+const MAX_INFERENCE_WIDTH = 480
+const MAX_INFERENCE_HEIGHT = 270
 
 let singletonPosePromise = null
 let singletonPose = null

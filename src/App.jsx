@@ -3,7 +3,7 @@ import { Activity, Camera, CircleHelp, Crosshair, Expand, Hand, Heart, Maximize2
 import { createTracker, disposeTrackerSingletons } from './vision/tracker.js'
 import { LandmarkSmoother, analyzeBodyFraming, drawTrackingOverlay, getBodyStatus } from './utils/bodyMath.js'
 import { FighterStateMachine } from './utils/dbzStateMachine.js'
-import { renderDbzArena } from './renderers/dbzRenderer.js'
+import { renderDbzArena, resetDbzRenderer } from './renderers/dbzRenderer.js'
 import { dbzAudio } from './audio/dbzAudio.js'
 import './App.css'
 
@@ -69,6 +69,8 @@ function App() {
   })
   const renderFramesRef = useRef(0)
   const fpsDisplayRef = useRef(0)
+  const inferenceMsRef = useRef(0)
+  const hudKeysRef = useRef({ stats: '', combat: '', hud: '' })
 
   useEffect(() => {
     displayOptionsRef.current = { mirror, showSkeleton, sourceType }
@@ -76,27 +78,68 @@ function App() {
 
   useEffect(() => { dbzAudio.muted = isMuted }, [isMuted])
 
-  // 60ms throttled HUD snapshot sync
+  // Spacebar = instant test trigger: 100% charge, FIRING, 3.0s beam (works alongside live hand tracking)
+  useEffect(() => {
+    if (!sessionActive || paused) return undefined
+    const onKeyDown = (event) => {
+      if (event.code !== 'Space' && event.key !== ' ') return
+      if (event.repeat) return
+      const tag = event.target?.tagName
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || event.target?.isContentEditable) return
+      event.preventDefault()
+      const fighter = stateMachineRef.current.forceFire(0, 3.0)
+      if (!fighter) return
+      const previous = fightersRef.current[0]
+      fightersRef.current = [
+        { ...fighter, pose: previous?.pose ?? null, framing: previous?.framing ?? null },
+        fightersRef.current[1],
+      ]
+      audioStateRef.current = { ...audioStateRef.current, state: 'FIRING' }
+      dbzAudio.playKamehamehaBlast()
+      hudSnapshotRef.current = {
+        ...hudSnapshotRef.current,
+        combat: { state: 'FIRING', charge: 100, transformed: Boolean(fighter.isSuperSaiyan) },
+        playerHud: fighter.hud || hudSnapshotRef.current.playerHud,
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [sessionActive, paused])
+
+  // React HUD sync at ~4 Hz (the canvas loop never waits on React). Re-renders only when a value changed.
   useEffect(() => {
     if (!sessionActive || paused) return undefined
     let fpsWindowStart = performance.now()
     const timer = window.setInterval(() => {
       const now = performance.now()
       const elapsedMs = now - fpsWindowStart
-      if (elapsedMs >= 420) {
+      if (elapsedMs >= 480) {
         fpsDisplayRef.current = Math.round((renderFramesRef.current * 1000) / Math.max(1, elapsedMs))
         renderFramesRef.current = 0
         fpsWindowStart = now
       }
       const snapshot = hudSnapshotRef.current
-      if (playerHudBarRef.current) {
-        playerHudBarRef.current.style.width = `${snapshot.playerHud.barProgress}%`
+      const keys = hudKeysRef.current
+      const statsNext = { ...snapshot.stats, fps: fpsDisplayRef.current }
+      const statsKey = JSON.stringify(statsNext) + snapshot.playerCount
+      if (statsKey !== keys.stats) {
+        keys.stats = statsKey
+        setStats(statsNext)
+        setPlayerCount(snapshot.playerCount)
       }
-      setStats({ ...snapshot.stats, fps: fpsDisplayRef.current })
-      setPlayerCount(snapshot.playerCount)
-      setCombat(snapshot.combat)
-      setPlayerHud(snapshot.playerHud)
-    }, 60)
+      const combatKey = JSON.stringify(snapshot.combat)
+      if (combatKey !== keys.combat) {
+        keys.combat = combatKey
+        setCombat(snapshot.combat)
+      }
+      // bar progress is written straight to the DOM every frame, so it is excluded from the React diff
+      const { barProgress: _bar, ...hudRest } = snapshot.playerHud
+      const hudKey = JSON.stringify(hudRest)
+      if (hudKey !== keys.hud) {
+        keys.hud = hudKey
+        setPlayerHud(snapshot.playerHud)
+      }
+    }, 250)
     return () => window.clearInterval(timer)
   }, [sessionActive, paused])
 
@@ -115,28 +158,31 @@ function App() {
     disposeTrackerSingletons()
   }, [])
 
-  // Decoupled requestAnimationFrame inference loop (processes only fresh video frames)
+  // Inference loop: runs once per NEW camera frame (requestVideoFrameCallback), never polling,
+  // and is fully decoupled from painting. Falls back to requestAnimationFrame where unsupported.
   useEffect(() => {
     if (!sessionActive || paused) return undefined
     const video = videoRef.current
     if (!video || !modelsRef.current) return undefined
     let active = true
-    let inferenceFrameId = null
+    let handle = null
+    const useVideoCallback = typeof video.requestVideoFrameCallback === 'function'
 
-    const processLatestFrame = (rafTime) => {
+    const processLatestFrame = (frameTime) => {
       if (!active) return
       if (video.readyState >= 2) {
-        const result = modelsRef.current?.detect(video, rafTime)
+        const result = modelsRef.current?.detect(video, frameTime)
         if (result) {
-          const now = Number(rafTime) || performance.now()
+          const now = performance.now()
           const dt = lastDetectionMsRef.current
             ? Math.min(0.12, Math.max(1 / 120, (now - lastDetectionMsRef.current) / 1000))
             : 1 / 30
           lastDetectionMsRef.current = now
+          inferenceMsRef.current = result.inferenceMs || 0
 
           const isMirrored = displayOptionsRef.current.sourceType === 'camera' && displayOptionsRef.current.mirror
           const rawPoses = result.poseLandmarks || []
-          const nextSmooth = smootherRef.current.update(rawPoses, dt)
+          const nextSmooth = smootherRef.current.update(rawPoses, dt, now)
           smoothedRef.current = nextSmooth
 
           const framings = nextSmooth.poses.map((pose) => analyzeBodyFraming(pose))
@@ -169,13 +215,21 @@ function App() {
           }
         }
       }
-      inferenceFrameId = requestAnimationFrame(processLatestFrame)
+      schedule()
     }
 
-    inferenceFrameId = requestAnimationFrame(processLatestFrame)
+    function schedule() {
+      handle = useVideoCallback
+        ? video.requestVideoFrameCallback(processLatestFrame)
+        : requestAnimationFrame(processLatestFrame)
+    }
+
+    schedule()
     return () => {
       active = false
-      if (inferenceFrameId !== null) cancelAnimationFrame(inferenceFrameId)
+      if (handle === null) return
+      if (useVideoCallback) video.cancelVideoFrameCallback?.(handle)
+      else cancelAnimationFrame(handle)
     }
   }, [sessionActive, paused, sourceType])
 
@@ -185,7 +239,7 @@ function App() {
     let frameId = null
     let previousRender = performance.now()
 
-    const paint = (rafTime) => {
+    const paint = () => {
       const video = videoRef.current
       const canvas = canvasRef.current
       if (video && canvas && video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) {
@@ -193,32 +247,27 @@ function App() {
           canvas.width = video.videoWidth
           canvas.height = video.videoHeight
         }
-        const now = rafTime || performance.now()
+        const now = performance.now()
         const context = canvas.getContext('2d')
         const renderMirror = displayOptionsRef.current.sourceType === 'camera' && displayOptionsRef.current.mirror
         const dt = Math.min(0.05, Math.max(0, (now - previousRender) / 1000))
         previousRender = now
 
-        context.clearRect(0, 0, canvas.width, canvas.height)
+        // Extrapolate the 30 Hz tracker output to "now" so the 60 Hz overlay never stair-steps or trails.
+        const livePoses = smootherRef.current.predict(now, inferenceMsRef.current)
+        const view = fightersRef.current.map((fighter) => (fighter
+          ? { ...fighter, pose: (fighter.poseIndex >= 0 && livePoses[fighter.poseIndex]) || fighter.pose }
+          : fighter))
 
-        renderDbzArena(
-          context,
-          canvas.width,
-          canvas.height,
-          fightersRef.current,
-          renderMirror,
-          now / 16.667,
-          dt,
-        )
+        context.clearRect(0, 0, canvas.width, canvas.height)
+        renderDbzArena(context, canvas.width, canvas.height, view, renderMirror, now / 16.667, dt)
 
         if (displayOptionsRef.current.showSkeleton) {
-          drawTrackingOverlay(
-            context,
-            canvas.width,
-            canvas.height,
-            smoothedRef.current.poses,
-            renderMirror,
-          )
+          drawTrackingOverlay(context, canvas.width, canvas.height, livePoses, renderMirror)
+        }
+        // Gauge bar is driven straight from the loop (no React in the hot path)
+        if (playerHudBarRef.current) {
+          playerHudBarRef.current.style.width = `${hudSnapshotRef.current.playerHud.barProgress}%`
         }
         renderFramesRef.current += 1
       }
@@ -259,12 +308,15 @@ function App() {
       await videoRef.current.play()
       smootherRef.current.reset()
       stateMachineRef.current.reset()
+      resetDbzRenderer()
       fightersRef.current = [null, null]
       smoothedRef.current = { poses: [] }
       lastDetectionMsRef.current = 0
       renderFramesRef.current = 0
       fpsDisplayRef.current = 0
       detectionFrameRef.current = 0
+      inferenceMsRef.current = 0
+      hudKeysRef.current = { stats: '', combat: '', hud: '' }
       audioStateRef.current = { state: 'READY', transformed: false }
       hudSnapshotRef.current = {
         stats: { ...INITIAL_STATS, status: 'LOOKING FOR BODY' },
@@ -306,6 +358,14 @@ function App() {
     setCombat({ state: 'IDLE', charge: 0, transformed: false })
     setPlayerHud(EMPTY_PLAYER_HUD)
     setPlayerCount(0)
+  }
+
+  const canFullscreen = typeof document !== 'undefined' && Boolean(document.fullscreenEnabled || document.webkitFullscreenEnabled)
+
+  function enterFullscreen() {
+    const stage = document.querySelector('.camera-stage')
+    const request = stage?.requestFullscreen || stage?.webkitRequestFullscreen
+    request?.call(stage)
   }
 
   function handleUpload(event) {
@@ -379,13 +439,15 @@ function App() {
               <button className="icon-button small-tool" onClick={() => setMirror((value) => !value)} title="Toggle mirrored camera">
                 <RotateCcw size={15} />
               </button>
-              <button className="icon-button small-tool" onClick={() => document.querySelector('.camera-stage')?.requestFullscreen?.()} title="Fullscreen">
-                <Maximize2 size={15} />
-              </button>
+              {canFullscreen && (
+                <button className="icon-button small-tool" onClick={enterFullscreen} title="Fullscreen">
+                  <Maximize2 size={15} />
+                </button>
+              )}
             </div>
           </div>
 
-          <div className="camera-stage relative overflow-hidden">
+          <div className="camera-stage">
             <video
               ref={videoRef}
               className={`camera-video ${sourceType === 'camera' && mirror ? 'mirrored' : ''}`}
@@ -395,49 +457,33 @@ function App() {
             />
             <canvas ref={canvasRef} className="camera-overlay" aria-hidden="true" />
 
-            {/* Top-Right PLAYER 1 Gaming HUD Card */}
+            {/* Top-Right PLAYER 1 Gaming HUD Card (plain CSS: no framework needed, works on older iOS Safari) */}
             <section
-              className="absolute top-3 right-3 z-20 w-56 max-w-[calc(100%-1.5rem)] box-border rounded-xl bg-slate-900/75 backdrop-blur-md border border-slate-700/60 p-3 shadow-xl text-slate-100"
+              className={`player-hud ${sessionActive ? '' : 'hud-idle'}`}
               aria-label="Player 1 combat status"
             >
-              <div className="text-base font-black italic tracking-wide text-sky-400" style={{ fontFamily: 'Barlow Condensed, Impact, sans-serif', textShadow: '0 0 10px rgba(56,189,248,0.32)' }}>
-                {playerHud.playerLabel}
-              </div>
-              {playerHud.isSuperSaiyan && (
-                <div className="mt-0.5 text-[11px] font-extrabold uppercase tracking-wider text-amber-400">
-                  ★ SUPER SAIYAN
-                </div>
-              )}
-              <div className="mt-0.5 text-xs font-extrabold uppercase tracking-widest text-white">
-                {playerHud.stateLabel}
-              </div>
-              <div className="my-2 h-2 w-full overflow-hidden rounded-full bg-slate-800/90">
+              <div className="hud-name">{playerHud.playerLabel}</div>
+              {playerHud.isSuperSaiyan && <div className="hud-ssj">★ SUPER SAIYAN</div>}
+              <div className="hud-state">{playerHud.stateLabel}</div>
+              <div className="hud-bar">
                 <div
                   ref={playerHudBarRef}
-                  className={`h-full rounded-full bg-gradient-to-r transition-[width] duration-75 ${
-                    playerHud.barTheme === 'gold'
-                      ? 'from-amber-500 via-yellow-300 to-white'
-                      : 'from-blue-600 via-sky-400 to-white'
-                  }`}
-                  style={{ width: `${playerHud.barProgress}%` }}
+                  className={`hud-bar-fill ${playerHud.barTheme === 'gold' ? 'gold' : ''}`}
+                  style={{ width: '0%' }}
                 />
               </div>
-              <ul className="space-y-1 text-xs">
+              <ul className="hud-list">
                 {GESTURE_ROWS.map(([key, label]) => {
                   const complete = playerHud.checks[key]
                   return (
-                    <li key={key} className={`flex items-center gap-2 ${complete ? 'font-medium text-slate-100' : 'text-slate-400'}`}>
-                      <span className={`w-3 text-center font-black ${complete ? 'text-emerald-400' : 'text-rose-500'}`} aria-hidden="true">
-                        {complete ? '✓' : '✗'}
-                      </span>
-                      <span className="truncate">{label}</span>
+                    <li key={key} className={complete ? 'done' : ''}>
+                      <span className="hud-mark" aria-hidden="true">{complete ? '✓' : '✗'}</span>
+                      <span className="hud-label">{label}</span>
                     </li>
                   )
                 })}
               </ul>
-              <div className="mt-2 text-xs font-extrabold tracking-wider text-sky-400">
-                FORM {playerHud.formPercent}%
-              </div>
+              <div className="hud-form">FORM {playerHud.formPercent}%</div>
             </section>
 
             <div className="scanline" />
@@ -473,9 +519,7 @@ function App() {
               </div>
             )}
             {sessionActive && playerHud.promptCaption && (
-              <div className="pointer-events-none absolute bottom-9 left-1/2 z-20 max-w-[90%] -translate-x-1/2 rounded-full border border-slate-700/60 bg-slate-950/80 px-4 py-1.5 text-center text-xs font-medium tracking-wide text-slate-100 shadow-lg backdrop-blur-md">
-                {playerHud.promptCaption}
-              </div>
+              <div className="stage-caption">{playerHud.promptCaption}</div>
             )}
             <div className="stage-bottom">
               <span>POSE MODEL&nbsp; <b>LITE GPU</b></span>
@@ -499,7 +543,7 @@ function App() {
               <button className="control-button" onClick={() => fileInputRef.current?.click()}>
                 <Upload size={14} />VIDEO
               </button>
-              <input ref={fileInputRef} type="file" accept="video/*" onChange={handleUpload} className="hidden" />
+              <input ref={fileInputRef} type="file" accept="video/*" onChange={handleUpload} hidden />
             </div>
             <div className="control-group right-controls">
               <button className="icon-button" title="Camera settings"><Settings2 size={17} /></button>
