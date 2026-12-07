@@ -3,7 +3,7 @@ import { Activity, Camera, CircleHelp, Crosshair, Expand, Hand, Heart, Maximize2
 import { createTracker, disposeTrackerSingletons } from './vision/tracker.js'
 import { LandmarkSmoother, analyzeBodyFraming, drawTrackingOverlay, getBodyStatus } from './utils/bodyMath.js'
 import { FighterStateMachine } from './utils/dbzStateMachine.js'
-import { renderDbzArena } from './renderers/dbzRenderer.js'
+import { renderDbzArena, resetDbzRenderer } from './renderers/dbzRenderer.js'
 import { dbzAudio } from './audio/dbzAudio.js'
 import './App.css'
 
@@ -69,6 +69,8 @@ function App() {
   })
   const renderFramesRef = useRef(0)
   const fpsDisplayRef = useRef(0)
+  const inferenceMsRef = useRef(0)
+  const hudKeysRef = useRef({ stats: '', combat: '', hud: '' })
 
   useEffect(() => {
     displayOptionsRef.current = { mirror, showSkeleton, sourceType }
@@ -104,27 +106,40 @@ function App() {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [sessionActive, paused])
 
-  // 60ms throttled HUD snapshot sync
+  // React HUD sync at ~4 Hz (the canvas loop never waits on React). Re-renders only when a value changed.
   useEffect(() => {
     if (!sessionActive || paused) return undefined
     let fpsWindowStart = performance.now()
     const timer = window.setInterval(() => {
       const now = performance.now()
       const elapsedMs = now - fpsWindowStart
-      if (elapsedMs >= 420) {
+      if (elapsedMs >= 480) {
         fpsDisplayRef.current = Math.round((renderFramesRef.current * 1000) / Math.max(1, elapsedMs))
         renderFramesRef.current = 0
         fpsWindowStart = now
       }
       const snapshot = hudSnapshotRef.current
-      if (playerHudBarRef.current) {
-        playerHudBarRef.current.style.width = `${snapshot.playerHud.barProgress}%`
+      const keys = hudKeysRef.current
+      const statsNext = { ...snapshot.stats, fps: fpsDisplayRef.current }
+      const statsKey = JSON.stringify(statsNext) + snapshot.playerCount
+      if (statsKey !== keys.stats) {
+        keys.stats = statsKey
+        setStats(statsNext)
+        setPlayerCount(snapshot.playerCount)
       }
-      setStats({ ...snapshot.stats, fps: fpsDisplayRef.current })
-      setPlayerCount(snapshot.playerCount)
-      setCombat(snapshot.combat)
-      setPlayerHud(snapshot.playerHud)
-    }, 60)
+      const combatKey = JSON.stringify(snapshot.combat)
+      if (combatKey !== keys.combat) {
+        keys.combat = combatKey
+        setCombat(snapshot.combat)
+      }
+      // bar progress is written straight to the DOM every frame, so it is excluded from the React diff
+      const { barProgress: _bar, ...hudRest } = snapshot.playerHud
+      const hudKey = JSON.stringify(hudRest)
+      if (hudKey !== keys.hud) {
+        keys.hud = hudKey
+        setPlayerHud(snapshot.playerHud)
+      }
+    }, 250)
     return () => window.clearInterval(timer)
   }, [sessionActive, paused])
 
@@ -143,28 +158,31 @@ function App() {
     disposeTrackerSingletons()
   }, [])
 
-  // Decoupled requestAnimationFrame inference loop (processes only fresh video frames)
+  // Inference loop: runs once per NEW camera frame (requestVideoFrameCallback), never polling,
+  // and is fully decoupled from painting. Falls back to requestAnimationFrame where unsupported.
   useEffect(() => {
     if (!sessionActive || paused) return undefined
     const video = videoRef.current
     if (!video || !modelsRef.current) return undefined
     let active = true
-    let inferenceFrameId = null
+    let handle = null
+    const useVideoCallback = typeof video.requestVideoFrameCallback === 'function'
 
-    const processLatestFrame = (rafTime) => {
+    const processLatestFrame = (frameTime) => {
       if (!active) return
       if (video.readyState >= 2) {
-        const result = modelsRef.current?.detect(video, rafTime)
+        const result = modelsRef.current?.detect(video, frameTime)
         if (result) {
-          const now = Number(rafTime) || performance.now()
+          const now = performance.now()
           const dt = lastDetectionMsRef.current
             ? Math.min(0.12, Math.max(1 / 120, (now - lastDetectionMsRef.current) / 1000))
             : 1 / 30
           lastDetectionMsRef.current = now
+          inferenceMsRef.current = result.inferenceMs || 0
 
           const isMirrored = displayOptionsRef.current.sourceType === 'camera' && displayOptionsRef.current.mirror
           const rawPoses = result.poseLandmarks || []
-          const nextSmooth = smootherRef.current.update(rawPoses, dt)
+          const nextSmooth = smootherRef.current.update(rawPoses, dt, now)
           smoothedRef.current = nextSmooth
 
           const framings = nextSmooth.poses.map((pose) => analyzeBodyFraming(pose))
@@ -197,13 +215,21 @@ function App() {
           }
         }
       }
-      inferenceFrameId = requestAnimationFrame(processLatestFrame)
+      schedule()
     }
 
-    inferenceFrameId = requestAnimationFrame(processLatestFrame)
+    function schedule() {
+      handle = useVideoCallback
+        ? video.requestVideoFrameCallback(processLatestFrame)
+        : requestAnimationFrame(processLatestFrame)
+    }
+
+    schedule()
     return () => {
       active = false
-      if (inferenceFrameId !== null) cancelAnimationFrame(inferenceFrameId)
+      if (handle === null) return
+      if (useVideoCallback) video.cancelVideoFrameCallback?.(handle)
+      else cancelAnimationFrame(handle)
     }
   }, [sessionActive, paused, sourceType])
 
@@ -213,7 +239,7 @@ function App() {
     let frameId = null
     let previousRender = performance.now()
 
-    const paint = (rafTime) => {
+    const paint = () => {
       const video = videoRef.current
       const canvas = canvasRef.current
       if (video && canvas && video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) {
@@ -221,32 +247,27 @@ function App() {
           canvas.width = video.videoWidth
           canvas.height = video.videoHeight
         }
-        const now = rafTime || performance.now()
+        const now = performance.now()
         const context = canvas.getContext('2d')
         const renderMirror = displayOptionsRef.current.sourceType === 'camera' && displayOptionsRef.current.mirror
         const dt = Math.min(0.05, Math.max(0, (now - previousRender) / 1000))
         previousRender = now
 
-        context.clearRect(0, 0, canvas.width, canvas.height)
+        // Extrapolate the 30 Hz tracker output to "now" so the 60 Hz overlay never stair-steps or trails.
+        const livePoses = smootherRef.current.predict(now, inferenceMsRef.current)
+        const view = fightersRef.current.map((fighter) => (fighter
+          ? { ...fighter, pose: (fighter.poseIndex >= 0 && livePoses[fighter.poseIndex]) || fighter.pose }
+          : fighter))
 
-        renderDbzArena(
-          context,
-          canvas.width,
-          canvas.height,
-          fightersRef.current,
-          renderMirror,
-          now / 16.667,
-          dt,
-        )
+        context.clearRect(0, 0, canvas.width, canvas.height)
+        renderDbzArena(context, canvas.width, canvas.height, view, renderMirror, now / 16.667, dt)
 
         if (displayOptionsRef.current.showSkeleton) {
-          drawTrackingOverlay(
-            context,
-            canvas.width,
-            canvas.height,
-            smoothedRef.current.poses,
-            renderMirror,
-          )
+          drawTrackingOverlay(context, canvas.width, canvas.height, livePoses, renderMirror)
+        }
+        // Gauge bar is driven straight from the loop (no React in the hot path)
+        if (playerHudBarRef.current) {
+          playerHudBarRef.current.style.width = `${hudSnapshotRef.current.playerHud.barProgress}%`
         }
         renderFramesRef.current += 1
       }
@@ -287,12 +308,15 @@ function App() {
       await videoRef.current.play()
       smootherRef.current.reset()
       stateMachineRef.current.reset()
+      resetDbzRenderer()
       fightersRef.current = [null, null]
       smoothedRef.current = { poses: [] }
       lastDetectionMsRef.current = 0
       renderFramesRef.current = 0
       fpsDisplayRef.current = 0
       detectionFrameRef.current = 0
+      inferenceMsRef.current = 0
+      hudKeysRef.current = { stats: '', combat: '', hud: '' }
       audioStateRef.current = { state: 'READY', transformed: false }
       hudSnapshotRef.current = {
         stats: { ...INITIAL_STATS, status: 'LOOKING FOR BODY' },
@@ -445,7 +469,7 @@ function App() {
                 <div
                   ref={playerHudBarRef}
                   className={`hud-bar-fill ${playerHud.barTheme === 'gold' ? 'gold' : ''}`}
-                  style={{ width: `${playerHud.barProgress}%` }}
+                  style={{ width: '0%' }}
                 />
               </div>
               <ul className="hud-list">
