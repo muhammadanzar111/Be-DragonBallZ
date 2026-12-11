@@ -29,7 +29,7 @@ export class FighterStateMachine {
       charge: 0,
       fireTimer: 0,
       fireElapsed: 0,
-      maxFireDuration: 2.0,
+      maxFireDuration: 3.1,
       recoverTimer: 0,
       releaseGraceTimer: 0,
       chargeOrigin: null,
@@ -209,7 +209,8 @@ export class FighterStateMachine {
       } else if (fighter.state === 'CHARGING' && fighter.charge >= MIN_FIRE_CHARGE && thrustForward) {
         // Immediate 1-frame transition from CHARGING -> FIRING
         fighter.state = 'FIRING'
-        fighter.maxFireDuration = 2.0 + (fighter.charge / 100) * 2.0
+        // Beam duration matched to the reference video: ~6.2 s at full charge (3.1 s minimum, same 1:2 scaling as before)
+        fighter.maxFireDuration = 3.1 + (fighter.charge / 100) * 3.1
         fighter.fireTimer = fighter.maxFireDuration
         fighter.fireElapsed = 0
         fighter.releaseGraceTimer = 0
