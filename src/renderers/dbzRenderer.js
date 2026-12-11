@@ -60,67 +60,6 @@ function radialSprite(size, stops) {
 }
 
 function buildSprites() {
-  const star = makeCanvas(64, 64)
-  {
-    const g = star.getContext('2d')
-    g.translate(32, 32)
-    for (const [w, h, a] of [[30, 1.6, 0.95], [1.6, 30, 0.95], [18, 1.2, 0.5], [1.2, 18, 0.5]]) {
-      const gr = g.createLinearGradient(-w, 0, w, 0)
-      gr.addColorStop(0, 'rgba(255,255,255,0)')
-      gr.addColorStop(0.5, `rgba(255,255,255,${a})`)
-      gr.addColorStop(1, 'rgba(255,255,255,0)')
-      g.fillStyle = w > h ? gr : 'rgba(0,0,0,0)'
-      if (w > h) g.fillRect(-w, -h / 2, w * 2, h)
-      else {
-        const gv = g.createLinearGradient(0, -h, 0, h)
-        gv.addColorStop(0, 'rgba(255,255,255,0)')
-        gv.addColorStop(0.5, `rgba(255,255,255,${a})`)
-        gv.addColorStop(1, 'rgba(255,255,255,0)')
-        g.fillStyle = gv
-        g.fillRect(-w / 2, -h, w, h * 2)
-      }
-    }
-    const core = g.createRadialGradient(0, 0, 0, 0, 0, 9)
-    core.addColorStop(0, 'rgba(255,255,255,1)')
-    core.addColorStop(1, 'rgba(255,255,255,0)')
-    g.fillStyle = core
-    g.fillRect(-9, -9, 18, 18)
-  }
-
-  // jagged flame tongue (base at bottom centre, tip at top): used for aura flames and spiky hair.
-  // The soft glow is baked in ONCE here (shadowBlur at load time is free; it is never used per frame).
-  const flame = makeCanvas(64, 192)
-  {
-    const g = flame.getContext('2d')
-    const body = g.createLinearGradient(0, 188, 0, 6)
-    body.addColorStop(0, 'rgba(255,240,150,0.95)')
-    body.addColorStop(0.5, 'rgba(255,205,50,0.75)')
-    body.addColorStop(1, 'rgba(255,150,0,0)')
-    const shape = () => {
-      g.beginPath()
-      g.moveTo(14, 188)
-      g.lineTo(19, 124)
-      g.lineTo(12, 100)
-      g.lineTo(24, 82)
-      g.lineTo(19, 50)
-      g.lineTo(32, 8)
-      g.lineTo(42, 54)
-      g.lineTo(40, 80)
-      g.lineTo(53, 102)
-      g.lineTo(46, 130)
-      g.lineTo(50, 188)
-      g.closePath()
-    }
-    g.shadowColor = 'rgba(255,190,40,0.9)'
-    g.shadowBlur = 10
-    g.fillStyle = body
-    shape()
-    g.fill()
-    g.shadowBlur = 0
-    g.globalAlpha = 0.55
-    shape()
-    g.fill()
-  }
 
   SPR = {
     white: radialSprite(128, [[0, 'rgba(255,255,255,1)'], [0.25, 'rgba(255,255,255,0.55)'], [0.6, 'rgba(255,255,255,0.12)'], [1, 'rgba(255,255,255,0)']]),
@@ -129,8 +68,6 @@ function buildSprites() {
     gold: radialSprite(128, [[0, 'rgba(255,255,230,1)'], [0.22, 'rgba(255,225,90,0.75)'], [0.6, 'rgba(255,170,20,0.25)'], [1, 'rgba(255,140,0,0)']]),
     orb: radialSprite(256, [[0, 'rgba(255,255,255,0.95)'], [0.3, 'rgba(210,246,255,0.8)'], [0.68, 'rgba(70,190,255,0.45)'], [0.9, 'rgba(140,228,255,0.8)'], [0.97, 'rgba(255,255,255,0.95)'], [1, 'rgba(255,255,255,0)']]),
     ring: radialSprite(256, [[0, 'rgba(255,255,255,0)'], [0.74, 'rgba(255,255,255,0)'], [0.87, 'rgba(255,255,255,0.9)'], [0.94, 'rgba(180,230,255,0.35)'], [1, 'rgba(255,255,255,0)']]),
-    star,
-    flame,
   }
 }
 
@@ -207,7 +144,6 @@ function createFx(id) {
     embers: makePool(110),
     sparks: makePool(90),
     vortex: { n: 60, ang: new Float32Array(60), rad: new Float32Array(60), w: new Float32Array(60), on: new Uint8Array(60), cur: 0 },
-    samples: [],
     time: 0,
   }
 }
@@ -239,29 +175,6 @@ function getBodyBox(pose, width, height, mirror) {
   const top = nose.y - sw * 0.75
   const bottom = Math.min(height * 1.04, ankleYs.length ? Math.max(...ankleYs) + sw * 0.2 : hips.y + sw * 2.4)
   return { cx: (shoulder.x + hips.x) / 2, top, bottom: Math.max(bottom, top + sw * 2), halfW: sw * 1.4, sw, head: { x: nose.x, y: nose.y - sw * 0.28 }, shoulder, hips }
-}
-
-const AURA_BONES = [[11, 13], [13, 15], [12, 14], [14, 16], [11, 23], [12, 24], [23, 25], [25, 27], [24, 26], [26, 28]]
-
-/** Points along the skeleton: flames/glow hang off these, so the aura hugs the real body contour. */
-function collectContour(fx, pose, box, width, height, mirror) {
-  const out = fx.samples
-  out.length = 0
-  const vis = (i) => pose[i] && (pose[i].visibility ?? pose[i].presence ?? 1) > 0.3
-  const spacing = box.sw * 0.62
-  AURA_BONES.forEach(([a, b]) => {
-    if (!vis(a) || !vis(b)) return
-    const p = toScreen(pose[a], width, height, mirror)
-    const q = toScreen(pose[b], width, height, mirror)
-    const len = Math.hypot(q.x - p.x, q.y - p.y)
-    const n = Math.max(1, Math.round(len / spacing))
-    for (let k = 0; k <= n; k += 1) {
-      const t = k / n
-      out.push({ x: lerp(p.x, q.x, t), y: lerp(p.y, q.y, t) })
-    }
-  })
-  out.push({ x: box.head.x, y: box.head.y })
-  return out
 }
 
 function drawBolt(ctx, rand, x1, y1, x2, y2, segments, jitter, widths, colors) {
@@ -326,8 +239,8 @@ export function renderDbzArena(ctx, width, height, fighters, mirror = false, tic
     const { fighter, fx, box } = c
     drawStars(ctx, box, fx, fighter, dt)
     const power = fighter.powerState === 'POWERING_UP' && !fighter.isSuperSaiyan
-    if (power) drawCocoon(ctx, c, width, height, mirror, dt, unit)
-    if (fighter.isSuperSaiyan) drawSaiyanAura(ctx, c, width, height, mirror, dt, unit)
+    if (power) drawCocoon(ctx, c)
+    if (fighter.isSuperSaiyan) drawSaiyanAura(ctx, c, dt, unit)
   })
 
   // 3) combat: orb, beam, rings, sparks
@@ -465,30 +378,30 @@ function drawEdgeLight(ctx, width, height, fighter, time) {
   edge(width, 0, width - e, 0, width - e, 0, e, height, 'rgba(34,211,238,')
 }
 
-/* ------------------------------------------------------------------ ambient stars */
+/* ------------------------------------------------------------------ body dots */
 
+// Small pinpoint dots on the body, only while charging / firing / powering up (as in the reference video).
+// Nothing is drawn while idle, and there are no flares or crosses.
 function drawStars(ctx, box, fx, fighter, dt) {
+  const active = fighter.state === 'CHARGING' || fighter.state === 'FIRING' || fighter.state === 'RECOVER' ||
+    fighter.powerState === 'POWERING_UP' || fighter.isSuperSaiyan
+  if (!active) return
   const gold = fighter.isSuperSaiyan || fighter.powerState === 'POWERING_UP'
   const t = fx.time
-  ctx.globalAlpha = 0.55
-  ctx.fillStyle = gold ? 'rgba(255,238,150,1)' : 'rgba(190,235,255,1)'
+  ctx.globalAlpha = 1
+  ctx.fillStyle = gold ? 'rgba(255,236,140,0.85)' : 'rgba(200,238,255,0.8)'
   ctx.beginPath()
-  const bright = []
   fx.stars.forEach((s) => {
-    if (fighter.isSuperSaiyan) { s.v -= dt * 0.05 * s.speed; if (s.v < 0) s.v += 1 }
+    if (fighter.isSuperSaiyan) { s.v -= dt * 0.04 * s.speed; if (s.v < 0) s.v += 1 }
     const spread = 0.35 + 0.65 * Math.sin(s.v * Math.PI)
-    const x = box.cx + (s.u - 0.5) * 2 * box.halfW * 0.82 * spread
+    const x = box.cx + (s.u - 0.5) * 2 * box.halfW * 0.7 * spread
     const y = box.top + s.v * (box.bottom - box.top)
-    const tw = Math.pow(Math.max(0, Math.sin(t * s.speed * 3 + s.phase)), 3)
-    ctx.moveTo(x + s.size, y)
-    ctx.arc(x, y, s.size * (1 + tw * 0.6), 0, TAU)
-    if (tw > 0.5) bright.push(x, y, tw)
+    const tw = 0.4 + 0.6 * Math.pow(Math.max(0, Math.sin(t * s.speed * 3 + s.phase)), 2)
+    const r = Math.max(1, s.size * 0.8 * tw)
+    ctx.moveTo(x + r, y)
+    ctx.arc(x, y, r, 0, TAU)
   })
   ctx.fill()
-  const sprite = SPR.star
-  for (let i = 0; i < bright.length; i += 3) {
-    blit(ctx, sprite, bright[i], bright[i + 1], 14 + bright[i + 2] * 10, 14 + bright[i + 2] * 10, 0.5 + bright[i + 2] * 0.5)
-  }
 }
 
 /* ------------------------------------------------------------------ charge orb */
@@ -683,8 +596,6 @@ function drawBeam(ctx, width, height, c, unit, dt) {
     ctx.globalAlpha = 1
     blit(ctx, SPR.white, 0, 0, flare * 1.3, flare * 1.3, 0.95 * live)
     blit(ctx, SPR.cyan, 0, 0, flare * 3, flare * 3, 0.7 * live)
-    ctx.globalAlpha = 0.9 * live
-    blit(ctx, SPR.star, 0, 0, 380 * k * live, 70 * k * live, 0.8 * live)
     // branching tendrils off the hands
     for (let i = 0; i < 8; i += 1) {
       const ang = Math.PI + (rand() - 0.5) * 2.6 + (i % 3 === 0 ? Math.PI * 0.85 : 0)
@@ -731,9 +642,9 @@ function drawRings(ctx, fx, dt) {
   }
 }
 
-/* ------------------------------------------------------------------ power-up cocoon (blue -> gold) */
+/* ------------------------------------------------------------------ power-up (blue -> gold energy pillars) */
 
-function drawCocoon(ctx, c, width, height, mirror, dt, unit) {
+function drawCocoon(ctx, c) {
   const { fighter, fx, box } = c
   const power = clamp(fighter.powerProgress || 0, 0, 1)
   const gold = smooth(0.25, 0.95, power)
@@ -742,25 +653,11 @@ function drawCocoon(ctx, c, width, height, mirror, dt, unit) {
   const h = box.bottom - box.top
   const flick = 0.85 + 0.15 * Math.sin(t * 33)
 
-  // translucent energy cocoon hugging the body: blue cross-fading to gold
-  blit(ctx, SPR.blue, box.cx, cy, box.halfW * 3.1, h * 1.35, (1 - gold) * (0.35 + 0.5 * power) * flick)
-  blit(ctx, SPR.gold, box.cx, cy, box.halfW * 3.1, h * 1.35, gold * (0.35 + 0.55 * power) * flick)
-  blit(ctx, SPR.white, box.cx, cy, box.halfW * 1.6, h * 0.9, 0.18 * power)
+  // soft glow around the body, blue cross-fading to gold
+  blit(ctx, SPR.blue, box.cx, cy, box.halfW * 3.1, h * 1.35, (1 - gold) * (0.3 + 0.45 * power) * flick)
+  blit(ctx, SPR.gold, box.cx, cy, box.halfW * 3.1, h * 1.35, gold * (0.3 + 0.5 * power) * flick)
 
-  // rising energy bands wrapping the body
-  ctx.lineWidth = Math.max(1.2, 3 * unit * 1.4)
-  for (let i = 0; i < 4; i += 1) {
-    const u = (t * 0.9 + i / 4) % 1
-    const y = box.bottom - u * h * 1.05
-    const widthMul = Math.sin(clamp(u, 0, 1) * Math.PI)
-    ctx.globalAlpha = widthMul * (0.35 + 0.5 * power)
-    ctx.strokeStyle = gold > 0.5 ? 'rgba(255,225,110,1)' : 'rgba(150,215,255,1)'
-    ctx.beginPath()
-    ctx.ellipse(box.cx, y, box.halfW * (0.95 + 0.25 * widthMul), box.sw * 0.2, 0, 0, TAU)
-    ctx.stroke()
-  }
-
-  // energy pillars
+  // tall glowing energy columns on both sides of the body
   for (let side = -1; side <= 1; side += 2) {
     for (let n = 0; n < 2; n += 1) {
       const fl = 0.75 + 0.25 * Math.sin(t * 54 + side * 2 + n * 3)
@@ -780,90 +677,66 @@ function drawCocoon(ctx, c, width, height, mirror, dt, unit) {
       ctx.fillRect(x - w, top, w * 2, box.bottom + h * 0.05 - top)
     }
   }
-
-  // crackle hugging the contour: short bolts between neighbouring skeleton points
-  const pts = collectContour(fx, fighter.pose, box, width, height, mirror)
-  const rand = rng(Math.floor(t * 30) * 977 + fx.id * 31)
-  for (let i = 0; i < 3 + Math.round(power * 4) && pts.length > 4; i += 1) {
-    const ia = Math.floor(rand() * (pts.length - 3))
-    const a = pts[ia]
-    const b = pts[ia + 1 + Math.floor(rand() * 2)]
-    drawBolt(ctx, rand, a.x, a.y, b.x, b.y, 5, box.sw * 0.18, [4, 1.4], [gold > 0.5 ? 'rgba(255,215,70,0.55)' : 'rgba(70,170,255,0.6)', 'rgba(255,255,255,0.95)'])
-  }
-  void dt
 }
 
 /* ------------------------------------------------------------------ Super Saiyan aura */
 
-function drawSaiyanAura(ctx, c, width, height, mirror, dt, unit) {
+// As in the reference video: one tall, smooth, glowing golden ellipse around the whole body,
+// a golden glow on the head, and small gold dots drifting up. The person stays fully visible inside.
+function drawSaiyanAura(ctx, c, dt, unit) {
   const { fighter, fx, box } = c
   const t = fx.time
-  const fade = clamp((fighter.auraTimer || 0) / 1.5, 0, 1)
-  const I = fade
+  const I = clamp((fighter.auraTimer || 0) / 1.5, 0, 1)
   if (I <= 0.01) return
-  const pts = collectContour(fx, fighter.pose, box, width, height, mirror)
-  const h = box.bottom - box.top
-  const cy = (box.top + box.bottom) / 2
 
-  // outer-contour points only, so the body itself stays clearly visible inside the aura
-  const outer = []
-  for (let i = 0; i < pts.length; i += 1) {
-    if (Math.abs(pts[i].x - box.cx) >= box.sw * 0.38 || pts[i].y > box.bottom - box.sw * 0.5) outer.push(pts[i])
-  }
-  outer.forEach((p) => blit(ctx, SPR.gold, p.x, p.y, box.sw * 1.5, box.sw * 1.5, 0.2 * I))
-  blit(ctx, SPR.gold, box.cx, cy, box.halfW * 3.2, h * 1.3, 0.1 * I)
+  const sw = box.sw
+  const top = box.top - sw * 0.9
+  const bottom = box.bottom + sw * 0.6
+  const cx = box.cx
+  const cy = (top + bottom) / 2
+  const ry = (bottom - top) / 2
+  const rx = sw * 1.05
 
-  // 3 passes of jagged flame tongues rising off the contour (outer, mid, hot inner)
-  const passes = [
-    { scale: 1.2, alpha: 0.34 },
-    { scale: 0.9, alpha: 0.5 },
-    { scale: 0.55, alpha: 0.55 },
+  // soft golden haze inside the ring
+  blit(ctx, SPR.gold, cx, cy, rx * 2.4, ry * 2.4, 0.2 * I)
+
+  // the ellipse ring: wide glow -> body -> white-hot edge
+  const rings = [
+    { w: sw * 0.75, a: 0.16, color: 'rgb(255,170,0)', wob: 1 },
+    { w: sw * 0.42, a: 0.42, color: 'rgb(255,196,10)', wob: 1 },
+    { w: sw * 0.2, a: 0.85, color: 'rgb(255,222,50)', wob: 0.8 },
+    { w: Math.max(2, sw * 0.05), a: 0.8, color: 'rgb(255,250,215)', wob: 0.6 },
   ]
-  const flame = SPR.flame
-  passes.forEach((pass, pi) => {
-    for (let i = 0; i < outer.length; i += 1) {
-      const p = outer[i]
-      const outward = Math.sign(p.x - box.cx) || (i % 2 ? 1 : -1)
-      const wob = Math.sin(t * (9 + pi * 2.2) + i * 1.7)
-      const len = box.sw * (0.7 + 0.4 * Math.abs(Math.sin(t * 6.3 + i * 2.1))) * pass.scale
-      const flameW = box.sw * (0.46 + 0.1 * Math.sin(i + t * 4)) * pass.scale
-      ctx.save()
-      ctx.translate(p.x, p.y + box.sw * 0.1)
-      ctx.rotate(outward * (0.26 + 0.12 * wob) + wob * 0.07)
-      ctx.globalAlpha = pass.alpha * I
-      ctx.drawImage(flame, -flameW / 2, -len, flameW, len)
-      ctx.restore()
+  rings.forEach((ring) => {
+    ctx.lineWidth = Math.max(2, ring.w)
+    ctx.strokeStyle = ring.color
+    ctx.globalAlpha = ring.a * I
+    ctx.beginPath()
+    for (let i = 0; i <= 72; i += 1) {
+      const th = (i / 72) * TAU
+      const wave = 1 + ring.wob * (0.012 * Math.sin(th * 6 - t * 7) + 0.008 * Math.sin(th * 11 + t * 9))
+      const x = cx + Math.cos(th) * rx * wave
+      const y = cy + Math.sin(th) * ry * wave
+      if (i === 0) ctx.moveTo(x, y)
+      else ctx.lineTo(x, y)
     }
+    ctx.closePath()
+    ctx.stroke()
   })
 
-  // golden spiky hair + head glow
-  const hx = box.head.x
-  const hy = box.head.y
-  blit(ctx, SPR.gold, hx, hy - box.sw * 0.1, box.sw * 1.7, box.sw * 1.7, 0.5 * I)
-  for (let i = 0; i < 9; i += 1) {
-    const k = (i - 4) / 4
-    const ang = k * 0.82
-    const len = box.sw * (0.5 + 0.28 * Math.abs(Math.sin(t * 7.1 + i * 2.3))) * (1 - Math.abs(k) * 0.22)
-    const sw = box.sw * 0.24
-    ctx.save()
-    ctx.translate(hx + k * box.sw * 0.34, hy + box.sw * 0.12 - Math.abs(k) * box.sw * 0.08)
-    ctx.rotate(ang + 0.06 * Math.sin(t * 11 + i))
-    ctx.globalAlpha = 0.75 * I
-    ctx.drawImage(flame, -sw / 2, -len, sw, len)
-    ctx.restore()
-  }
+  // golden glow on the head (the hair)
+  blit(ctx, SPR.gold, box.head.x, box.head.y - sw * 0.38, sw * 1.05, sw * 0.85, 0.7 * I)
+  blit(ctx, SPR.white, box.head.x, box.head.y - sw * 0.42, sw * 0.42, sw * 0.32, 0.35 * I)
 
-  // rising embers
-  const rate = 70 * dt
+  // small gold dots drifting up inside and around the ring
+  const rate = 55 * dt
   let n = Math.floor(rate) + (Math.random() < rate % 1 ? 1 : 0)
-  while (n-- > 0 && pts.length) {
-    const p = pts[Math.floor(Math.random() * pts.length)]
-    spawn(fx.embers, p.x + (Math.random() - 0.5) * box.sw * 0.6, p.y, (Math.random() - 0.5) * 50 * unit, -(60 + Math.random() * 170) * unit, 0.9 + Math.random() * 1.5, (7 + Math.random() * 11) * unit, 0)
+  while (n-- > 0) {
+    const th = Math.random() * TAU
+    const rr = Math.sqrt(Math.random()) * 1.12
+    spawn(fx.embers, cx + Math.cos(th) * rx * rr, cy + Math.sin(th) * ry * rr * 0.92, (Math.random() - 0.5) * 24 * unit, -(25 + Math.random() * 70) * unit, 1 + Math.random() * 1.4, (9 + Math.random() * 12) * unit, 0)
   }
-  for (let i = 0; i < fx.embers.n; i += 1) {
-    if (fx.embers.life[i] > 0) fx.embers.vx[i] += Math.sin(t * 9 + i) * 40 * unit * dt
-  }
-  stepPool(fx.embers, dt, -20 * unit, 0.4)
+  stepPool(fx.embers, dt, 0, 0.3)
   drawPool(ctx, fx.embers, [SPR.gold], I)
 }
 

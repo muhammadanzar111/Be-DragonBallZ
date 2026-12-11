@@ -1,11 +1,12 @@
-import { calculateGestureGeometry, computeHandRig, jointAngle } from './bodyMath.js'
+import { calculateGestureGeometry, computeHandRig, isSolidJoint, jointAngle } from './bodyMath.js'
 
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value))
 const RECOVER_SECONDS = 0.8
 const CHARGE_SECONDS = 3.5
 const MIN_FIRE_CHARGE = 25
 const RELEASE_GRACE_SECONDS = 0.45
-const TRANSFORM_SECONDS = 1.35
+const CHARGE_ENTRY_FRAMES = 6 // the two-hand cup must be held ~0.2 s before a ball appears
+const TRANSFORM_SECONDS = 2.75 // measured from the reference video (power bar fills in ~2.75 s)
 const AURA_SECONDS = 16
 const SPLASH_SECONDS = 1.5
 
@@ -131,6 +132,9 @@ export class FighterStateMachine {
       if (!geometry) {
         fighter.previousWristMid = wristMid
         fighter.previousWristZ = wristZ
+        // both hands not clearly visible: no power-up progress, and no half-built charge pose carries over
+        this.updatePowerState(fighter, false, dt)
+        if (fighter.state !== 'CHARGING') fighter.chargePoseFrames = 0
         if (fighter.state === 'FIRING') {
           // Keep FIRING active as long as fireTimer > 0 even if wrists briefly lose confidence
           if (wristMid) fighter.handCenter = wristMid
@@ -175,14 +179,23 @@ export class FighterStateMachine {
       const handVector = rig?.aim ? rig.aim : { x: 0, y: 0 }
       if (rig?.aim) fighter.beamDirection = { x: rig.aim.x, y: rig.aim.y }
 
+      // Super Saiyan needs the REAL pose, with every joint genuinely visible:
+      //  - squat: full lower body in frame, both knees bent, both fists down at the hips
+      //  - or both fists raised well above the shoulders with the elbows bent and wide apart
       const wristsSeparated = !handsTogether && geometry.wristDist > geometry.sw * 0.65
-      const squatWithFistsAtHips = wristsSeparated &&
-        geometry.wristMid.y >= geometry.shoulderMid.y + geometry.torsoHeight * 0.15 &&
-        this.isSquatting(pose, geometry.sw, geometry.torsoHeight)
+      const lowerBodySeen = [23, 24, 25, 26, 27, 28].every((idx) => isSolidJoint(pose[idx], 0.55))
+      const hipMidY = lowerBodySeen ? (pose[23].y + pose[24].y) / 2 : 0
+      const squatWithFistsAtHips = wristsSeparated && lowerBodySeen &&
+        geometry.wristMid.y >= geometry.shoulderMid.y + geometry.torsoHeight * 0.4 &&
+        Math.abs(geometry.wristMid.y - hipMidY) <= geometry.torsoHeight * 0.7 &&
+        this.isSquatting(pose)
       const raisedFlexingArms = wristsSeparated &&
-        geometry.wristMid.y < geometry.shoulderMid.y &&
-        geometry.leftElbowAngle < 110 &&
-        geometry.rightElbowAngle < 110
+        isSolidJoint(pose[13], 0.55) && isSolidJoint(pose[14], 0.55) &&
+        pose[15].y < pose[11].y - geometry.sw * 0.3 &&
+        pose[16].y < pose[12].y - geometry.sw * 0.3 &&
+        geometry.wristDist >= geometry.sw * 1.1 &&
+        geometry.leftElbowAngle < 100 &&
+        geometry.rightElbowAngle < 100
       const powerPose = squatWithFistsAtHips || raisedFlexingArms
       this.updatePowerState(fighter, powerPose, dt)
 
@@ -224,7 +237,7 @@ export class FighterStateMachine {
         fighter.chargeZBase = fighter.chargeZBase == null
           ? geometry.relZ
           : fighter.chargeZBase + (geometry.relZ - fighter.chargeZBase) * Math.min(1, dt * 2)
-        if (fighter.state === 'CHARGING' || fighter.chargePoseFrames >= 2) {
+        if (fighter.state === 'CHARGING' || fighter.chargePoseFrames >= CHARGE_ENTRY_FRAMES) {
           fighter.state = 'CHARGING'
           fighter.charge = Math.min(100, fighter.charge + (100 / CHARGE_SECONDS) * dt)
           fighter.releaseGraceTimer = RELEASE_GRACE_SECONDS
@@ -330,21 +343,12 @@ export class FighterStateMachine {
     }
   }
 
-  isSquatting(pose, shoulderWidth = 0.16, torsoHeight = 0.28) {
-    const visible = (idx, min = 0.3) => pose[idx] && (pose[idx].visibility ?? pose[idx].presence ?? 1) > min
-    if ([23, 24, 25, 26, 27, 28].every((idx) => visible(idx, 0.35))) {
-      const left = jointAngle(pose[23], pose[25], pose[27])
-      const right = jointAngle(pose[24], pose[26], pose[28])
-      if (left > 0 && right > 0 && left < 145 && right < 145) return true
-    }
-    if ([23, 24, 25, 26].every((idx) => visible(idx, 0.28))) {
-      const hipMidY = (pose[23].y + pose[24].y) / 2
-      const kneeMidY = (pose[25].y + pose[26].y) / 2
-      const kneeSpread = Math.abs(pose[25].x - pose[26].x)
-      const thighSpan = kneeMidY - hipMidY
-      return kneeSpread > shoulderWidth * 0.72 && thighSpan < torsoHeight * 0.88
-    }
-    return false
+  isSquatting(pose) {
+    // Only real, clearly visible joints count. Guessing the legs from a half-body view is not a squat.
+    if (![23, 24, 25, 26, 27, 28].every((idx) => isSolidJoint(pose[idx], 0.55))) return false
+    const left = jointAngle(pose[23], pose[25], pose[27])
+    const right = jointAngle(pose[24], pose[26], pose[28])
+    return left > 0 && right > 0 && left < 135 && right < 135
   }
 
   decayCharge(fighter, dt, rapid) {

@@ -4,6 +4,10 @@ const LOWER_LANDMARKS = [23, 24, 25, 26, 27, 28, 29, 30, 31, 32]
 
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value))
 const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y)
+export const isSolidJoint = (point, minVis = 0.6) =>
+  Boolean(point) &&
+  (point.visibility ?? point.presence ?? 1) >= minVis &&
+  point.x > 0.01 && point.x < 0.99 && point.y > 0.01 && point.y < 0.99
 const isVisible = (point, minVis = 0.35) => Boolean(point) && (point.visibility ?? point.presence ?? 1) > minVis
 
 export function toScreen(point, width, height, mirror = false) {
@@ -38,11 +42,17 @@ export function calculateGestureGeometry(pose, wasHandsTogether = false, motion 
   const lh = pose?.[23]
   const rh = pose?.[24]
 
-  if (!isVisible(ls, 0.25) || !isVisible(rs, 0.25) || !isVisible(le, 0.2) || !isVisible(re, 0.2)) return null
-  if (!isVisible(lw, 0.35) || !isVisible(rw, 0.35)) return null
+  if (!isVisible(ls, 0.3) || !isVisible(rs, 0.3) || !isVisible(le, 0.35) || !isVisible(re, 0.35)) return null
+  // BOTH hands must be clearly seen inside the frame. A half-hidden or guessed second wrist
+  // (the model "hallucinates" off-screen joints) must never count as a second hand.
+  if (!isSolidJoint(lw, 0.6) || !isSolidJoint(rw, 0.6)) return null
 
   const shoulderWidth = distance(ls, rs)
   if (shoulderWidth <= 0.03) return null
+  // each wrist must sit at a believable distance from its own elbow
+  const forearmL = distance(le, lw) / shoulderWidth
+  const forearmR = distance(re, rw) / shoulderWidth
+  if (forearmL < 0.2 || forearmL > 2.2 || forearmR < 0.2 || forearmR > 2.2) return null
 
   const shoulderMid = { x: (ls.x + rs.x) / 2, y: (ls.y + rs.y) / 2 }
   const wristMid = { x: (lw.x + rw.x) / 2, y: (lw.y + rw.y) / 2 }
