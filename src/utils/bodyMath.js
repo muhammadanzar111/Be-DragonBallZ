@@ -312,7 +312,7 @@ export function computeHandRig(pose) {
       aim = chestDir
     }
   }
-  return { palmCenter, chest, aim, handLength, shoulderMid, hipMid }
+  return { palmCenter, leftPalm, rightPalm, chest, aim, handLength, shoulderMid, hipMid }
 }
 
 export function getBodyStatus(landmarks, threshold = 0.35) {

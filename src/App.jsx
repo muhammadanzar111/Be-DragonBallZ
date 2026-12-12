@@ -3,7 +3,7 @@ import { Activity, Camera, CircleHelp, Crosshair, Expand, Hand, Heart, Maximize2
 import { createTracker, disposeTrackerSingletons } from './vision/tracker.js'
 import { LandmarkSmoother, analyzeBodyFraming, drawTrackingOverlay, getBodyStatus } from './utils/bodyMath.js'
 import { FighterStateMachine } from './utils/dbzStateMachine.js'
-import { renderDbzArena, resetDbzRenderer } from './renderers/dbzRenderer.js'
+import { prepareDbzRenderer, renderDbzArena, resetDbzRenderer } from './renderers/dbzRenderer.js'
 import { dbzAudio } from './audio/dbzAudio.js'
 import './App.css'
 
@@ -308,6 +308,7 @@ function App() {
       await videoRef.current.play()
       smootherRef.current.reset()
       stateMachineRef.current.reset()
+      prepareDbzRenderer()
       resetDbzRenderer()
       fightersRef.current = [null, null]
       smoothedRef.current = { poses: [] }
