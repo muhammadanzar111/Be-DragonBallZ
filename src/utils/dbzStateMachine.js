@@ -5,6 +5,7 @@ const RECOVER_SECONDS = 0.8
 const CHARGE_SECONDS = 3.5
 const MIN_FIRE_CHARGE = 25
 const RELEASE_GRACE_SECONDS = 0.45
+const HANDS_LOST_GRACE = 0.12 // seconds: tolerate a 1-3 frame detection dropout, then cut the ball/beam instantly
 const CHARGE_ENTRY_FRAMES = 6 // the two-hand cup must be held ~0.2 s before a ball appears
 const TRANSFORM_SECONDS = 2.75 // measured from the reference video (power bar fills in ~2.75 s)
 const AURA_SECONDS = 16
@@ -34,6 +35,7 @@ export class FighterStateMachine {
       releaseGraceTimer: 0,
       chargeOrigin: null,
       chargeZBase: null,
+      handsLostTimer: 0,
       isSuperSaiyan: false,
       auraTimer: 0,
       splashTimer: 0,
@@ -78,6 +80,21 @@ export class FighterStateMachine {
     return fighter
   }
 
+  /** Hands left the picture: the ball and the beam disappear immediately (no lingering charge or beam). */
+  cutCombat(fighter) {
+    fighter.state = 'READY'
+    fighter.charge = 0
+    fighter.fireTimer = 0
+    fighter.fireElapsed = 0
+    fighter.recoverTimer = 0
+    fighter.releaseGraceTimer = 0
+    fighter.beamAlpha = 0
+    fighter.chargeOrigin = null
+    fighter.chargeZBase = null
+    fighter.chargePoseFrames = 0
+    fighter.comicCallout = ''
+  }
+
   update(poses = [], framingList = [], mirror = true, deltaSeconds = 1 / 30) {
     const dt = clamp(deltaSeconds || 1 / 30, 1 / 120, 0.12)
     const entries = poses.map((pose, index) => {
@@ -96,8 +113,10 @@ export class FighterStateMachine {
         fighter.thrustFrames = 0
         fighter.chargePoseFrames = 0
         fighter.checklist = { handsTogether: false, pullBackToHip: false, thrustForward: false, openPalms: false }
+        fighter.handsLostTimer += dt
+        if (fighter.handsLostTimer >= HANDS_LOST_GRACE && (fighter.state === 'CHARGING' || fighter.state === 'FIRING')) this.cutCombat(fighter)
         if (fighter.state === 'FIRING') {
-          // Never cancel FIRING early while fireTimer > 0; keep last handCenter & beamDirection
+          // within the short dropout grace only: keep last handCenter & beamDirection
           fighter.comicCallout = 'HAAAA!'
         } else if (fighter.state === 'CHARGING') {
           if (fighter.charge >= MIN_FIRE_CHARGE && fighter.releaseGraceTimer > 0) {
@@ -127,6 +146,7 @@ export class FighterStateMachine {
         chargeOrigin: fighter.state === 'CHARGING' ? fighter.chargeOrigin : null,
         chargePercent: fighter.state === 'CHARGING' ? fighter.charge : 0,
         chargeZBase: fighter.state === 'CHARGING' ? fighter.chargeZBase : null,
+        sustain: fighter.state === 'CHARGING' || fighter.state === 'FIRING',
       })
 
       if (!geometry) {
@@ -135,8 +155,10 @@ export class FighterStateMachine {
         // both hands not clearly visible: no power-up progress, and no half-built charge pose carries over
         this.updatePowerState(fighter, false, dt)
         if (fighter.state !== 'CHARGING') fighter.chargePoseFrames = 0
+        fighter.handsLostTimer += dt
+        if (fighter.handsLostTimer >= HANDS_LOST_GRACE && (fighter.state === 'CHARGING' || fighter.state === 'FIRING')) this.cutCombat(fighter)
         if (fighter.state === 'FIRING') {
-          // Keep FIRING active as long as fireTimer > 0 even if wrists briefly lose confidence
+          // within the short dropout grace only
           if (wristMid) fighter.handCenter = wristMid
           fighter.beamAlpha = 1
           fighter.comicCallout = 'HAAAA!'
@@ -165,6 +187,7 @@ export class FighterStateMachine {
         })
         return { ...fighter, pose, framing, poseIndex: entry.index }
       }
+      fighter.handsLostTimer = 0
 
       const { handsTogether, pullBackToHip, thrustForward } = geometry
       fighter.thrustFrames = thrustForward ? fighter.thrustFrames + 1 : 0

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Activity, Camera, CircleHelp, Crosshair, Expand, Hand, Heart, Maximize2, Pause, Play, RotateCcw, Settings2, ShieldCheck, Upload, Volume2, VolumeX, Zap } from 'lucide-react'
+import { Activity, Camera, CircleHelp, Crosshair, Expand, Hand, Heart, Maximize2, Minimize2, Pause, Play, Settings2, ShieldCheck, SwitchCamera, Upload, Volume2, VolumeX, Zap } from 'lucide-react'
 import { createTracker, disposeTrackerSingletons } from './vision/tracker.js'
 import { LandmarkSmoother, analyzeBodyFraming, drawTrackingOverlay, getBodyStatus } from './utils/bodyMath.js'
 import { FighterStateMachine } from './utils/dbzStateMachine.js'
@@ -49,7 +49,9 @@ function App() {
   const [paused, setPaused] = useState(false)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
-  const [mirror, setMirror] = useState(true)
+  const [facingMode, setFacingMode] = useState('user') // 'user' = front camera, 'environment' = back camera
+  const [cameraCount, setCameraCount] = useState(2)
+  const [maximized, setMaximized] = useState(false)
   const [showSkeleton, setShowSkeleton] = useState(true)
   const [elapsed, setElapsed] = useState(0)
   const [sourceType, setSourceType] = useState('camera')
@@ -60,7 +62,8 @@ function App() {
   const [playerCount, setPlayerCount] = useState(0)
 
   const playerHudBarRef = useRef(null)
-  const displayOptionsRef = useRef({ mirror, showSkeleton, sourceType })
+  const facingRef = useRef('user')
+  const displayOptionsRef = useRef({ showSkeleton, sourceType })
   const hudSnapshotRef = useRef({
     stats: INITIAL_STATS,
     playerCount: 0,
@@ -73,8 +76,8 @@ function App() {
   const hudKeysRef = useRef({ stats: '', combat: '', hud: '' })
 
   useEffect(() => {
-    displayOptionsRef.current = { mirror, showSkeleton, sourceType }
-  }, [mirror, showSkeleton, sourceType])
+    displayOptionsRef.current = { showSkeleton, sourceType }
+  }, [showSkeleton, sourceType])
 
   useEffect(() => { dbzAudio.muted = isMuted }, [isMuted])
 
@@ -180,7 +183,7 @@ function App() {
           lastDetectionMsRef.current = now
           inferenceMsRef.current = result.inferenceMs || 0
 
-          const isMirrored = displayOptionsRef.current.sourceType === 'camera' && displayOptionsRef.current.mirror
+          const isMirrored = false // the picture is always shown as the camera sees it (no mirror flip)
           const rawPoses = result.poseLandmarks || []
           const nextSmooth = smootherRef.current.update(rawPoses, dt, now)
           smoothedRef.current = nextSmooth
@@ -249,7 +252,7 @@ function App() {
         }
         const now = performance.now()
         const context = canvas.getContext('2d')
-        const renderMirror = displayOptionsRef.current.sourceType === 'camera' && displayOptionsRef.current.mirror
+        const renderMirror = false
         const dt = Math.min(0.05, Math.max(0, (now - previousRender) / 1000))
         previousRender = now
 
@@ -291,12 +294,10 @@ function App() {
       }
 
       if (sourceType === 'camera') {
-        const stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 360 }, frameRate: { ideal: 30, max: 60 } },
-          audio: false,
-        })
+        const stream = await openCameraStream(facingRef.current)
         streamRef.current = stream
         videoRef.current.srcObject = stream
+        countCameras()
       } else if (videoUrl) {
         videoRef.current.srcObject = null
         videoRef.current.src = videoUrl
@@ -361,13 +362,103 @@ function App() {
     setPlayerCount(0)
   }
 
-  const canFullscreen = typeof document !== 'undefined' && Boolean(document.fullscreenEnabled || document.webkitFullscreenEnabled)
-
-  function enterFullscreen() {
-    const stage = document.querySelector('.camera-stage')
-    const request = stage?.requestFullscreen || stage?.webkitRequestFullscreen
-    request?.call(stage)
+  function openCameraStream(facing) {
+    return navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: facing }, width: { ideal: 640 }, height: { ideal: 360 }, frameRate: { ideal: 30, max: 60 } },
+      audio: false,
+    })
   }
+
+  async function countCameras() {
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices()
+      setCameraCount(devices.filter((device) => device.kind === 'videoinput').length)
+    } catch {
+      /* keep the button enabled if the browser cannot list cameras */
+    }
+  }
+
+  // Switch between the front and the back camera (works before and during a session)
+  async function switchCamera() {
+    const next = facingRef.current === 'user' ? 'environment' : 'user'
+    if (!sessionActive || sourceType !== 'camera' || !videoRef.current) {
+      facingRef.current = next
+      setFacingMode(next)
+      return
+    }
+    setLoading(true)
+    setError('')
+    const previous = facingRef.current
+    // phones can only open one camera at a time: release the current one first
+    streamRef.current?.getTracks().forEach((track) => track.stop())
+    let stream = null
+    let failure = ''
+    try {
+      stream = await openCameraStream(next)
+      facingRef.current = next
+    } catch (cause) {
+      failure = cause?.message || 'that camera is not available'
+      try {
+        stream = await openCameraStream(previous) // go back to the camera that was working
+      } catch (again) {
+        failure = again?.message || failure
+      }
+    }
+    try {
+      if (stream) {
+        streamRef.current = stream
+        videoRef.current.srcObject = stream
+        await videoRef.current.play()
+      }
+      setFacingMode(facingRef.current)
+      if (failure) setError(`Could not switch camera. ${failure}`)
+      // fresh start for tracking: the new camera is a different picture
+      modelsRef.current?.reset?.()
+      smootherRef.current.reset()
+      stateMachineRef.current.reset()
+      resetDbzRenderer()
+      fightersRef.current = [null, null]
+      smoothedRef.current = { poses: [] }
+      lastDetectionMsRef.current = 0
+      countCameras()
+    } catch (cause) {
+      setError(`Could not switch camera. ${cause?.message || ''}`.trim())
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  // Maximize: works on every phone (iPhone Safari has no element fullscreen), plus real fullscreen where available
+  function toggleMaximize() {
+    const stage = document.querySelector('.camera-stage')
+    if (!maximized) {
+      setMaximized(true)
+      const request = stage?.requestFullscreen || stage?.webkitRequestFullscreen
+      try { request?.call(stage)?.catch?.(() => {}) } catch { /* pseudo-fullscreen is enough */ }
+    } else {
+      setMaximized(false)
+      const exit = document.exitFullscreen || document.webkitExitFullscreen
+      if (document.fullscreenElement || document.webkitFullscreenElement) { try { exit?.call(document)?.catch?.(() => {}) } catch { /* ignore */ } }
+    }
+  }
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('stage-maximized', maximized)
+    if (!maximized) return undefined
+    const onKey = (event) => { if (event.key === 'Escape') setMaximized(false) }
+    const onFullscreenChange = () => {
+      if (!document.fullscreenElement && !document.webkitFullscreenElement) setMaximized(false)
+    }
+    window.addEventListener('keydown', onKey)
+    document.addEventListener('fullscreenchange', onFullscreenChange)
+    document.addEventListener('webkitfullscreenchange', onFullscreenChange)
+    return () => {
+      window.removeEventListener('keydown', onKey)
+      document.removeEventListener('fullscreenchange', onFullscreenChange)
+      document.removeEventListener('webkitfullscreenchange', onFullscreenChange)
+      document.documentElement.classList.remove('stage-maximized')
+    }
+  }, [maximized])
 
   function handleUpload(event) {
     const file = event.target.files?.[0]
@@ -437,26 +528,43 @@ function App() {
             </div>
             <div className="feed-tools">
               <span className={`connection ${sessionActive ? 'connected' : ''}`}><span />{sessionActive ? 'CONNECTED' : 'STANDBY'}</span>
-              <button className="icon-button small-tool" onClick={() => setMirror((value) => !value)} title="Toggle mirrored camera">
-                <RotateCcw size={15} />
-              </button>
-              {canFullscreen && (
-                <button className="icon-button small-tool" onClick={enterFullscreen} title="Fullscreen">
-                  <Maximize2 size={15} />
+              {sourceType === 'camera' && (
+                <button
+                  className="icon-button small-tool"
+                  onClick={switchCamera}
+                  disabled={loading || cameraCount < 2}
+                  title={facingMode === 'user' ? 'Switch to back camera' : 'Switch to front camera'}
+                >
+                  <SwitchCamera size={15} />
                 </button>
               )}
+              <button className="icon-button small-tool" onClick={toggleMaximize} title={maximized ? 'Exit full screen' : 'Maximize camera view'}>
+                {maximized ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+              </button>
             </div>
           </div>
 
-          <div className="camera-stage">
+          <div className={`camera-stage ${maximized ? 'is-maximized' : ''}`}>
             <video
               ref={videoRef}
-              className={`camera-video ${sourceType === 'camera' && mirror ? 'mirrored' : ''}`}
+              className="camera-video"
               playsInline
               muted
               aria-label="Camera or uploaded video"
             />
             <canvas ref={canvasRef} className="camera-overlay" aria-hidden="true" />
+            {maximized && (
+              <div className="stage-float">
+                {sourceType === 'camera' && (
+                  <button className="float-button" onClick={switchCamera} disabled={loading || cameraCount < 2} title="Switch camera" aria-label="Switch camera">
+                    <SwitchCamera size={20} />
+                  </button>
+                )}
+                <button className="float-button" onClick={toggleMaximize} title="Exit full screen" aria-label="Exit full screen">
+                  <Minimize2 size={20} />
+                </button>
+              </div>
+            )}
 
             {/* Top-Right PLAYER 1 Gaming HUD Card (plain CSS: no framework needed, works on older iOS Safari) */}
             <section

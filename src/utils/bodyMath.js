@@ -45,7 +45,8 @@ export function calculateGestureGeometry(pose, wasHandsTogether = false, motion 
   if (!isVisible(ls, 0.3) || !isVisible(rs, 0.3) || !isVisible(le, 0.35) || !isVisible(re, 0.35)) return null
   // BOTH hands must be clearly seen inside the frame. A half-hidden or guessed second wrist
   // (the model "hallucinates" off-screen joints) must never count as a second hand.
-  if (!isSolidJoint(lw, 0.6) || !isSolidJoint(rw, 0.6)) return null
+  const wristMin = motion.sustain ? 0.4 : 0.6 // starting needs clear wrists; once active, small dips are tolerated
+  if (!isSolidJoint(lw, wristMin) || !isSolidJoint(rw, wristMin)) return null
 
   const shoulderWidth = distance(ls, rs)
   if (shoulderWidth <= 0.03) return null
