@@ -59,6 +59,86 @@ function radialSprite(size, stops) {
   return c
 }
 
+/* ------------------------------------------------------------------ procedural noise (sprite generation only) */
+
+function hash3(x, y, z, seed) {
+  let h = Math.imul(x, 374761393) ^ Math.imul(y, 668265263) ^ Math.imul(z, 1274126177) ^ Math.imul(seed, 2147483647)
+  h = Math.imul(h ^ (h >>> 13), 1274126177)
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296
+}
+function vnoise(x, y, z, seed) {
+  const xi = Math.floor(x), yi = Math.floor(y), zi = Math.floor(z)
+  const xf = x - xi, yf = y - yi, zf = z - zi
+  const u = xf * xf * (3 - 2 * xf), v = yf * yf * (3 - 2 * yf), w = zf * zf * (3 - 2 * zf)
+  const n = (dx, dy, dz) => hash3(xi + dx, yi + dy, zi + dz, seed)
+  const x00 = lerp(n(0, 0, 0), n(1, 0, 0), u), x10 = lerp(n(0, 1, 0), n(1, 1, 0), u)
+  const x01 = lerp(n(0, 0, 1), n(1, 0, 1), u), x11 = lerp(n(0, 1, 1), n(1, 1, 1), u)
+  return lerp(lerp(x00, x10, v), lerp(x01, x11, v), w)
+}
+function fbm(x, y, z, seed) {
+  let sum = 0, amp = 0.5, f = 1
+  for (let i = 0; i < 4; i += 1) { sum += amp * vnoise(x * f, y * f, z * f, seed + i * 7); amp *= 0.5; f *= 2.03 }
+  return sum / 0.9375
+}
+function rampColor(t) {
+  // blue -> cyan -> pale cyan -> white
+  if (t > 0.88) { const k = (t - 0.88) / 0.12; return [lerp(150, 255, k), lerp(225, 255, k), 255] }
+  if (t > 0.45) { const k = (t - 0.45) / 0.43; return [lerp(30, 150, k), lerp(170, 225, k), 255] }
+  const k = t / 0.45
+  return [lerp(10, 30, k), lerp(70, 170, k), 255]
+}
+function plasmaSprite(size, seed) {
+  const c = makeCanvas(size, size)
+  const g = c.getContext('2d')
+  const img = g.createImageData(size, size)
+  const d = img.data
+  for (let py = 0; py < size; py += 1) {
+    for (let px = 0; px < size; px += 1) {
+      const nx = ((px + 0.5) / size) * 2 - 1
+      const ny = ((py + 0.5) / size) * 2 - 1
+      const r = Math.hypot(nx, ny)
+      const i = (py * size + px) * 4
+      if (r >= 1) { d[i + 3] = 0; continue }
+      const th = Math.atan2(ny, nx)
+      const cx = Math.cos(th), cy = Math.sin(th)
+      const n = fbm(cx * 1.7 + seed * 0.31, cy * 1.7 + seed * 0.13, r * 1.6 + seed * 0.07, seed)
+      const n2 = fbm(cx * 3.4 + 9, cy * 3.4 + 4, r * 3 + seed, seed + 5)
+      const edge = clamp(0.42 + 0.95 * (n - 0.5), 0.2, 0.64) // ragged, uneven boundary
+      const core = smooth(edge + 0.3, edge - 0.26, r)
+      const wisp = Math.exp(-Math.max(0, r - edge) * 4.2) * (0.3 + 1.0 * n2) * (1 - smooth(0.72, 1, r))
+      const v = clamp(core * 0.84 + wisp * 0.5, 0, 1)
+      const col = rampColor(clamp(v, 0, 1))
+      d[i] = col[0]; d[i + 1] = col[1]; d[i + 2] = col[2]
+      d[i + 3] = clamp(v * 1.1, 0, 1) * (1 - smooth(0.88, 1, r)) * 255
+    }
+  }
+  g.putImageData(img, 0, 0)
+  return c
+}
+function raysSprite(size) {
+  const c = makeCanvas(size, size)
+  const g = c.getContext('2d')
+  const img = g.createImageData(size, size)
+  const d = img.data
+  for (let py = 0; py < size; py += 1) {
+    for (let px = 0; px < size; px += 1) {
+      const nx = ((px + 0.5) / size) * 2 - 1
+      const ny = ((py + 0.5) / size) * 2 - 1
+      const r = Math.hypot(nx, ny)
+      const i = (py * size + px) * 4
+      if (r >= 1) { d[i + 3] = 0; continue }
+      const th = Math.atan2(ny, nx)
+      const ray = Math.pow(Math.max(0, fbm(Math.cos(th) * 4 + 1.1, Math.sin(th) * 4 + 2.2, 0, 11) * 1.7 - 0.55), 2)
+      const radial = smooth(0.16, 0.34, r) * (1 - smooth(0.5, 0.98, r))
+      const v = clamp(ray * radial * 2.4, 0, 1)
+      d[i] = 190; d[i + 1] = 240; d[i + 2] = 255; d[i + 3] = v * 255
+    }
+  }
+  g.putImageData(img, 0, 0)
+  return c
+}
+
+
 /** Soft-edged beam cross-section texture, periodic along the beam. Turbulence is baked in as smooth width
  *  modulation of each glow layer (so edges stay soft, never hard-clipped), and scrolled along the beam at
  *  draw time. Texture height covers +-70 "canvas-360 px" around the beam axis. */
@@ -95,11 +175,19 @@ function beamTexture() {
 
 function buildSprites() {
 
+  // Turbulent plasma sprites for the charge ball: a white-hot ragged mass with a cyan fringe, as in the video.
+  // Generated once at load time from fractal noise (never per frame). Three different seeds are layered and
+  // rotated at different speeds, so the edge keeps shifting smoothly.
+  const plasma = [11, 23, 37].map((seed) => plasmaSprite(192, seed))
+  const rays = raysSprite(192)
+
   SPR = {
     white: radialSprite(128, [[0, 'rgba(255,255,255,1)'], [0.25, 'rgba(255,255,255,0.55)'], [0.6, 'rgba(255,255,255,0.12)'], [1, 'rgba(255,255,255,0)']]),
     cyan: radialSprite(128, [[0, 'rgba(235,252,255,1)'], [0.2, 'rgba(120,225,255,0.7)'], [0.55, 'rgba(40,150,255,0.25)'], [1, 'rgba(30,100,255,0)']]),
     blue: radialSprite(128, [[0, 'rgba(200,225,255,0.95)'], [0.3, 'rgba(70,130,255,0.5)'], [0.7, 'rgba(40,80,255,0.12)'], [1, 'rgba(30,60,255,0)']]),
     gold: radialSprite(128, [[0, 'rgba(255,255,230,1)'], [0.22, 'rgba(255,225,90,0.75)'], [0.6, 'rgba(255,170,20,0.25)'], [1, 'rgba(255,140,0,0)']]),
+    plasma,
+    rays,
     beam: beamTexture(),
     ring: radialSprite(256, [[0, 'rgba(255,255,255,0)'], [0.74, 'rgba(255,255,255,0)'], [0.87, 'rgba(255,255,255,0.9)'], [0.94, 'rgba(180,230,255,0.35)'], [1, 'rgba(255,255,255,0)']]),
   }
@@ -176,7 +264,7 @@ function createFx(id) {
     callout: { text: '', pop: 0 },
     stars: Array.from({ length: 56 }, () => ({ u: Math.random(), v: Math.random(), phase: Math.random() * TAU, speed: 0.9 + Math.random() * 2.2, size: 0.8 + Math.random() * 1.5 })),
     embers: makePool(110),
-    inflow: Array.from({ length: 26 }, (_, index) => ({ angle: index * 2.399, radius: 0.4 + (index % 9) / 12, speed: 0.9 + (index % 5) * 0.2, length: 6 + (index % 7) * 1.3 })),
+    vortex: { n: 60, ang: new Float32Array(60), rad: new Float32Array(60), w: new Float32Array(60), on: new Uint8Array(60), cur: 0 },
     time: 0,
   }
 }
@@ -213,34 +301,6 @@ function getBodyBox(pose, width, height, mirror) {
   const top = nose.y - sw * 0.75
   const bottom = Math.min(height * 1.04, ankleYs.length ? Math.max(...ankleYs) + sw * 0.2 : hips.y + sw * 2.4)
   return { cx: (shoulder.x + hips.x) / 2, top, bottom: Math.max(bottom, top + sw * 2), halfW: sw * 1.4, sw, head: { x: nose.x, y: nose.y - sw * 0.28 }, shoulder, hips }
-}
-
-function rgb(r, g, b, a) {
-  return `rgba(${Math.round(r)},${Math.round(g)},${Math.round(b)},${a})`
-}
-
-function drawBolt(ctx, rand, x1, y1, x2, y2, segments, jitter, widths, colors) {
-  const dx = x2 - x1
-  const dy = y2 - y1
-  const length = Math.hypot(dx, dy) || 1
-  const nx = -dy / length
-  const ny = dx / length
-  const points = [[x1, y1]]
-  for (let i = 1; i < segments; i += 1) {
-    const t = i / segments
-    const offset = (rand() - 0.5) * 2 * jitter * Math.sin(Math.PI * t)
-    points.push([x1 + dx * t + nx * offset, y1 + dy * t + ny * offset])
-  }
-  points.push([x2, y2])
-  ctx.lineJoin = 'round'
-  ctx.lineCap = 'round'
-  widths.forEach((w, k) => {
-    ctx.strokeStyle = colors[k]
-    ctx.lineWidth = w
-    ctx.beginPath()
-    points.forEach(([x, y], i) => (i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y)))
-    ctx.stroke()
-  })
 }
 
 /* ------------------------------------------------------------------ main entry */
@@ -297,7 +357,7 @@ export function renderDbzArena(ctx, width, height, fighters, mirror = false, tic
     const { fighter, fx, origin } = c
     if (origin) {
       updateOrb(fx, fighter, origin, c.gapPx, height, dt)
-      drawChargeOrb(ctx, width, height, fighter, fx, fx.time * 60, dt, mirror)
+      drawChargeOrb(ctx, c, height / 360, dt)
       if (fighter.state === 'FIRING' || fighter.state === 'RECOVER') drawBeam(ctx, width, height, c, dt)
     }
     drawRings(ctx, fx, dt)
@@ -346,7 +406,6 @@ function updateEnvelopes(fx, fighter, dt) {
   const firing = fighter.state === 'FIRING'
   const recover = fighter.state === 'RECOVER'
   const target = firing ? 1 : recover ? clamp(fighter.beamAlpha ?? 0, 0, 1) * 0.55 : 0
-  // after a normal recover the room light fades gently; if the beam was cut (hands left) it goes out at once
   fx.bounce = damp(fx.bounce, target, firing ? 18 : recover ? 6 : 40, dt)
   fx.flash = Math.max(0, fx.flash - dt / 0.24)
   fx.flashGold = Math.max(0, fx.flashGold - dt / 0.55)
@@ -448,144 +507,96 @@ function drawStars(ctx, box, fx, fighter, dt) {
 
 /* ------------------------------------------------------------------ charge orb */
 
-// Size: ONLY the distance between your two wrists decides how big the ball is (hands apart = bigger ball,
-// hands closer = smaller ball, continuously). It never grows by itself while charging.
+// The ball's size follows the gap between your two hands: hands apart = bigger ball, hands closer = smaller
+// ball. It never grows on its own while charging.
 function updateOrb(fx, fighter, origin, gapPx, height, dt) {
   const ball = fx.ball
   const charging = fighter.state === 'CHARGING'
   if (charging) {
     const targetR = clamp(gapPx * 0.575, height * 0.035, height * 0.32)
-    if (ball.a < 0.03) ball.r = targetR // appears at the size your hands ask for
+    if (ball.a < 0.03) ball.r = targetR // appears at the size your hands are asking for
     ball.r = damp(ball.r, targetR, 40, dt) // follows the hands in both directions (~25 ms)
     ball.a = damp(ball.a, 1, 30, dt)
   } else {
     ball.a = damp(ball.a, 0, 30, dt) // gone almost immediately when the charge ends or the hands leave
   }
-  // The ball sits exactly between the hands: no positional smoothing, so it never trails them
+  // The ball sits exactly between the palms: no positional smoothing, so it never trails the hands
   ball.x = origin.x
   ball.y = origin.y
-  ball.spin += dt * (2 + (fighter.charge || 0) / 30)
+  ball.spin += dt
 }
 
-function drawChargeOrb(ctx, width, height, fighter, fx, tick, dt, mirror) {
+function drawChargeOrb(ctx, c, S, dt) {
+  const { fighter, fx } = c
   const ball = fx.ball
   if (ball.a < 0.015 || ball.r < 2) return
   const charge = clamp((fighter.charge || 0) / 100, 0, 1)
   const { x, y } = ball
-  const r = ball.r * (1 + 0.03 * Math.sin(tick * 0.4) + charge * 0.02 * Math.sin(tick * 1.3))
-  const alpha = ball.a
-  const unit = Math.min(width, height)
+  const t = fx.time
+  const R = ball.r * (1 + 0.04 * Math.sin(t * 22) + 0.02 * Math.sin(t * 57))
+  const bright = ball.a // size AND brightness depend only on the hands: charging never makes the ball grow
 
+  // wide glow around the ball
+  blit(ctx, SPR.cyan, x, y, R * 5.6, R * 5.6, 0.7 * bright)
+  blit(ctx, SPR.blue, x, y, R * 3.8, R * 3.8, 0.65 * bright)
+
+  // three turbulent plasma layers, rotating at different speeds
+  const layers = [[0, 0.9, 3.6, 0.62], [1, -1.35, 3.3, 0.55], [2, 2.2, 3.0, 0.5]]
+  layers.forEach(([idx, speed, size, alpha]) => {
+    ctx.save()
+    ctx.translate(x, y)
+    ctx.rotate(ball.spin * speed + idx * 2.1)
+    const wobble = 1 + 0.05 * Math.sin(t * (6 + idx * 2.3) + idx)
+    ctx.globalAlpha = alpha * bright
+    ctx.drawImage(SPR.plasma[idx], (-R * size * wobble) / 2, (-R * size * wobble) / 2, R * size * wobble, R * size * wobble)
+    ctx.restore()
+  })
+
+  // ragged cyan wisps radiating from the edge
   ctx.save()
-  ctx.globalCompositeOperation = 'lighter'
+  ctx.translate(x, y)
+  ctx.rotate(ball.spin * 0.7)
+  ctx.globalAlpha = 0.3 * bright
+  ctx.drawImage(SPR.rays, -R * 1.7, -R * 1.7, R * 3.4, R * 3.4)
+  ctx.restore()
 
-  // 1) wide atmospheric glow
-  const halo = ctx.createRadialGradient(x, y, r * 0.6, x, y, r * 3.4)
-  halo.addColorStop(0, rgb(150, 225, 255, 0.5 * alpha))
-  halo.addColorStop(0.4, rgb(60, 150, 255, 0.22 * alpha))
-  halo.addColorStop(1, rgb(30, 90, 255, 0))
-  ctx.fillStyle = halo
-  ctx.beginPath()
-  ctx.arc(x, y, r * 3.4, 0, TAU)
-  ctx.fill()
-
-  // 2) glass sphere body: clear centre, luminous rim
-  const body = ctx.createRadialGradient(x, y, r * 0.05, x, y, r)
-  body.addColorStop(0, rgb(255, 255, 255, 0.95 * alpha))
-  body.addColorStop(0.3, rgb(205, 245, 255, 0.78 * alpha))
-  body.addColorStop(0.68, rgb(70, 190, 255, 0.42 * alpha))
-  body.addColorStop(0.9, rgb(130, 225, 255, 0.78 * alpha))
-  body.addColorStop(1, rgb(240, 252, 255, 0.95 * alpha))
-  ctx.fillStyle = body
-  ctx.beginPath()
-  ctx.arc(x, y, r, 0, TAU)
-  ctx.fill()
-
-  // 3) swirling plasma inside the sphere
-  ctx.save()
-  ctx.beginPath()
-  ctx.arc(x, y, r * 0.98, 0, TAU)
-  ctx.clip()
-  for (let i = 0; i < 4; i += 1) {
-    const a = ball.spin * (i % 2 ? -1 : 1) * (0.8 + i * 0.25) + i * 1.9
-    const bx = x + Math.cos(a) * r * 0.45
-    const by = y + Math.sin(a * 1.2) * r * 0.45
-    const blob = ctx.createRadialGradient(bx, by, 0, bx, by, r * 0.62)
-    blob.addColorStop(0, rgb(255, 255, 255, 0.55 * alpha))
-    blob.addColorStop(0.5, rgb(110, 210, 255, 0.28 * alpha))
-    blob.addColorStop(1, rgb(60, 160, 255, 0))
-    ctx.fillStyle = blob
-    ctx.fillRect(x - r, y - r, r * 2, r * 2)
-  }
-  ctx.strokeStyle = rgb(255, 255, 255, 0.55 * alpha)
-  ctx.lineWidth = Math.max(1, r * 0.035)
-  for (let i = 0; i < 3; i += 1) {
-    ctx.beginPath()
-    ctx.ellipse(x, y, r * (0.8 - i * 0.18), r * (0.28 + i * 0.1), ball.spin * (1.4 + i) + i, 0, Math.PI * 1.35)
-    ctx.stroke()
-  }
   // white-hot core
-  const core = ctx.createRadialGradient(x, y, 0, x, y, r * (0.42 + 0.06 * Math.sin(tick * 0.9)))
-  core.addColorStop(0, rgb(255, 255, 255, 1 * alpha))
-  core.addColorStop(1, rgb(200, 240, 255, 0))
-  ctx.fillStyle = core
-  ctx.fillRect(x - r, y - r, r * 2, r * 2)
-  ctx.restore()
+  blit(ctx, SPR.white, x, y, R * 1.5, R * 1.5, 0.55 * bright)
+  blit(ctx, SPR.white, x, y, R * 0.8, R * 0.8, 0.75 * bright)
 
-  // 4) bright rim + specular highlight
-  ctx.strokeStyle = rgb(120, 220, 255, 0.55 * alpha)
-  ctx.lineWidth = r * 0.14
+  // thin faint spinning ring around the ball
+  ctx.globalAlpha = 0.28 * bright
+  ctx.strokeStyle = 'rgba(190,240,255,1)'
+  ctx.lineWidth = Math.max(1, 1.1 * S)
   ctx.beginPath()
-  ctx.arc(x, y, r * 1.02, 0, TAU)
+  ctx.arc(x, y, R * 1.55, ball.spin * 1.6, ball.spin * 1.6 + Math.PI * 1.55)
   ctx.stroke()
-  ctx.strokeStyle = rgb(255, 255, 255, 0.92 * alpha)
-  ctx.lineWidth = Math.max(1.5, r * 0.045)
   ctx.beginPath()
-  ctx.arc(x, y, r, 0, TAU)
+  ctx.arc(x, y, R * 1.55, ball.spin * 1.6 + Math.PI * 1.75, ball.spin * 1.6 + TAU - 0.1)
   ctx.stroke()
-  ctx.fillStyle = rgb(255, 255, 255, 0.5 * alpha)
-  ctx.beginPath()
-  ctx.ellipse(x - r * 0.33, y - r * 0.4, r * 0.2, r * 0.1, -0.7, 0, TAU)
-  ctx.fill()
 
-  // 5) electric arcs: from the sphere edge outwards and to both wrists
-  const rand = rng(Math.floor(tick / 2) * 733 + fx.id * 17)
-  const bolts = 4 + Math.round(charge * 5)
-  for (let i = 0; i < bolts; i += 1) {
-    const a = rand() * TAU
-    const len = r * (0.5 + rand() * (0.5 + charge * 0.7))
-    drawBolt(ctx, rand, x + Math.cos(a) * r * 0.96, y + Math.sin(a) * r * 0.96, x + Math.cos(a) * (r + len), y + Math.sin(a) * (r + len),
-      6, r * 0.2, [Math.max(2, r * 0.09), Math.max(1, r * 0.03)], [rgb(80, 190, 255, 0.55 * alpha), rgb(255, 255, 255, 0.95 * alpha)])
+  // small particles pulled in towards the ball
+  const v = fx.vortex
+  const spawnRate = (10 + charge * 30) * dt
+  let toSpawn = Math.floor(spawnRate) + (Math.random() < spawnRate % 1 ? 1 : 0)
+  for (let i = 0; i < v.n && toSpawn > 0; i += 1) {
+    if (v.on[i]) continue
+    v.on[i] = 1
+    v.ang[i] = Math.random() * TAU
+    v.rad[i] = R * (2.3 + Math.random() * 1.4)
+    v.w[i] = 2.4 + Math.random() * 2.4
+    toSpawn -= 1
   }
-  ;[15, 16].forEach((index) => {
-    const wrist = fighter.pose?.[index]
-    if (!wrist || (wrist.visibility ?? 1) < 0.3) return
-    const w = toScreen(wrist, width, height, mirror)
-    const angle = Math.atan2(w.y - y, w.x - x)
-    drawBolt(ctx, rand, x + Math.cos(angle) * r * 0.8, y + Math.sin(angle) * r * 0.8, w.x, w.y, 7, r * 0.22,
-      [Math.max(2, r * 0.08), Math.max(1, r * 0.028)], [rgb(90, 195, 255, 0.5 * alpha), rgb(255, 255, 255, 0.9 * alpha)])
-  })
-
-  // 6) energy streaming into the sphere
-  fx.inflow.forEach((particle) => {
-    particle.angle += dt * (2.6 + particle.speed)
-    particle.radius -= dt * 0.4
-    if (particle.radius < 0.25) particle.radius = 1.15
-    const dist = r * (1 + particle.radius * 1.2)
-    const px = x + Math.cos(particle.angle) * dist
-    const py = y + Math.sin(particle.angle * 1.07) * dist
-    const dx = x - px
-    const dy = y - py
-    const len = Math.hypot(dx, dy) || 1
-    ctx.strokeStyle = rgb(215, 245, 255, 0.8 * alpha * (particle.radius))
-    ctx.lineWidth = Math.max(1.2, unit * 0.0028)
-    ctx.beginPath()
-    ctx.moveTo(px, py)
-    ctx.lineTo(px + (dx / len) * particle.length * 1.8, py + (dy / len) * particle.length * 1.8)
-    ctx.stroke()
-  })
-
-  ctx.restore()
+  for (let i = 0; i < v.n; i += 1) {
+    if (!v.on[i]) continue
+    const k = clamp(1 - v.rad[i] / (R * 3.7), 0, 1)
+    v.ang[i] += v.w[i] * (1 + k * 3) * dt
+    v.rad[i] -= (R * 1.4 + R * 2.2 * k) * dt
+    if (v.rad[i] < R * 0.6) { v.on[i] = 0; continue }
+    const size = (3.5 + 4 * k) * S
+    blit(ctx, i % 3 === 0 ? SPR.white : SPR.cyan, x + Math.cos(v.ang[i]) * v.rad[i], y + Math.sin(v.ang[i]) * v.rad[i] * 0.92, size, size, (0.35 + 0.65 * k) * bright)
+  }
+  if (ball.a < 0.02) v.on.fill(0)
 }
 
 /* ------------------------------------------------------------------ Kamehameha beam */
