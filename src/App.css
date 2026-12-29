@@ -64,3 +64,9 @@ html.stage-maximized,html.stage-maximized body{overflow:hidden}
 .float-button{width:44px;height:44px;border-radius:50%;border:1px solid rgba(255,255,255,.35);background:rgba(9,13,22,.68);color:#fff;display:flex;align-items:center;justify-content:center;cursor:pointer;-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px)}
 .float-button:disabled{opacity:.4;cursor:default}
 .icon-button:disabled{opacity:.4;cursor:default}
+
+/* The effects are light added on top of the camera picture (as in the reference video): "screen" blend.
+   The comic text sits on its own layer with normal blending so its dark outline stays readable. */
+.camera-stage{isolation:isolate}
+.camera-overlay{mix-blend-mode:screen}
+.camera-overlay.camera-text{mix-blend-mode:normal;z-index:2}
