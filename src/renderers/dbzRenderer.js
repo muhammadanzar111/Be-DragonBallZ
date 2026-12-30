@@ -131,26 +131,27 @@ function fbm(x, y, z, seed) {
 
 const BALL_FRAMES = 24
 const BALL_SPRITE = 160
-const BALL_DRIFT1 = 0.28 // how far the edge noise travels per loop (sets how fast the edge changes frame to frame)
-const BALL_DRIFT2 = 0.47
-const BALL_F1 = 1.5 // angular detail of the big lumps
-const BALL_F2 = 3.6 // angular detail of the fine ragged edge
-const BALL_A1 = 1.35 // size of the big lumps
-const BALL_A2 = 0.8 // size of the fine detail
-// Light given off by the ball at distance u from the centre (units of the white-core radius): [u, R, G, B].
+const BALL_DRIFT1 = 0.55 // how far the edge noise travels per loop (sets how fast the edge changes frame to frame)
+const BALL_DRIFT2 = 0.95
+const BALL_F1 = 1.3 // angular detail of the big lumps
+const BALL_F2 = 2.4 // angular detail of the fine ragged edge
+const BALL_A1 = 1.6 // size of the big lumps
+const BALL_A2 = 0.42 // size of the fine detail
+// Light of the ball along ONE direction (units of the white-core radius): a solid white-hot body with a sharp-ish cyan edge:
+// [u, R, G, B]. (The soft average falloff seen in the video comes from the edge being ragged and moving, not from a soft edge.)
 // The reference video's effects are ADDITIVE light on top of the camera picture (the canvas is blended with
 // "screen"), so these are the amounts of light added, solved pixel by pixel from the video.
 const BALL_PROFILE = [
   [0, 255, 255, 255],
-  [0.5, 250, 255, 255],
-  [0.7, 165, 255, 255],
-  [0.9, 107, 242, 255],
-  [1, 70, 217, 255],
-  [1.2, 6, 110, 200],
-  [1.4, 0, 45, 100],
-  [1.6, 0, 21, 49],
-  [1.8, 0, 8, 28],
-  [2, 0, 2, 14],
+  [0.6, 255, 255, 255],
+  [0.95, 225, 250, 255],
+  [1.02, 150, 240, 255],
+  [1.1, 50, 205, 255],
+  [1.22, 5, 140, 250],
+  [1.38, 0, 75, 210],
+  [1.55, 0, 30, 120],
+  [1.75, 0, 8, 45],
+  [1.95, 0, 0, 10],
   [2.2, 0, 0, 0],
 ]
 function ballLook(u, out) {
@@ -555,7 +556,7 @@ function drawChargeOrb(ctx, c) {
   const t = fx.time
   const frame = Math.floor(t * 30) % BALL_FRAMES // the flicker steps at 30 Hz, like the reference video
   const R = ball.r * (1 + 0.02 * Math.sin(t * 19))
-  const size = R * 5.7 // 2.2 core radii on each side, x1.29 so the measured white core matches the video's size
+  const size = R * 4.65 // 2.2 core radii on each side, scaled so the measured white core matches the video
   ctx.globalAlpha = ball.a * (0.97 + 0.03 * Math.sin(t * 47))
   ctx.drawImage(SPR.ball[frame], ball.x - size / 2, ball.y - size / 2, size, size)
 
