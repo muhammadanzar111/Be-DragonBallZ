@@ -33,7 +33,6 @@ function countVisibleWrists(pose) {
 function App() {
   const videoRef = useRef(null)
   const canvasRef = useRef(null)
-  const textCanvasRef = useRef(null)
   const modelsRef = useRef(null)
   const streamRef = useRef(null)
   const smootherRef = useRef(new LandmarkSmoother())
@@ -264,12 +263,7 @@ function App() {
           : fighter))
 
         context.clearRect(0, 0, canvas.width, canvas.height)
-        const textCanvas = textCanvasRef.current
-        if (textCanvas && (textCanvas.width !== canvas.width || textCanvas.height !== canvas.height)) {
-          textCanvas.width = canvas.width
-          textCanvas.height = canvas.height
-        }
-        renderDbzArena(context, canvas.width, canvas.height, view, renderMirror, now / 16.667, dt, textCanvas?.getContext('2d') || null)
+        renderDbzArena(context, canvas.width, canvas.height, view, renderMirror, now / 16.667, dt)
 
         if (displayOptionsRef.current.showSkeleton) {
           drawTrackingOverlay(context, canvas.width, canvas.height, livePoses, renderMirror)
@@ -359,7 +353,6 @@ function App() {
     if (canvasRef.current) {
       const ctx = canvasRef.current.getContext('2d')
       ctx?.clearRect(0, 0, canvasRef.current.width, canvasRef.current.height)
-      textCanvasRef.current?.getContext('2d')?.clearRect(0, 0, textCanvasRef.current.width, textCanvasRef.current.height)
     }
     setSessionActive(false)
     setPaused(false)
@@ -560,7 +553,6 @@ function App() {
               aria-label="Camera or uploaded video"
             />
             <canvas ref={canvasRef} className="camera-overlay" aria-hidden="true" />
-            <canvas ref={textCanvasRef} className="camera-overlay camera-text" aria-hidden="true" />
             {maximized && (
               <div className="stage-float">
                 {sourceType === 'camera' && (
