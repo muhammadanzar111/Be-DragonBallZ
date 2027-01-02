@@ -63,7 +63,9 @@ function App() {
 
   const playerHudBarRef = useRef(null)
   const facingRef = useRef('user')
-  const displayOptionsRef = useRef({ showSkeleton, sourceType })
+  // Front camera = normal selfie view (mirrored, like a mirror and the phone's camera); back camera and uploaded videos are not mirrored
+  const mirror = sourceType === 'camera' && facingMode === 'user'
+  const displayOptionsRef = useRef({ showSkeleton, sourceType, mirror })
   const hudSnapshotRef = useRef({
     stats: INITIAL_STATS,
     playerCount: 0,
@@ -76,8 +78,8 @@ function App() {
   const hudKeysRef = useRef({ stats: '', combat: '', hud: '' })
 
   useEffect(() => {
-    displayOptionsRef.current = { showSkeleton, sourceType }
-  }, [showSkeleton, sourceType])
+    displayOptionsRef.current = { showSkeleton, sourceType, mirror }
+  }, [showSkeleton, sourceType, mirror])
 
   useEffect(() => { dbzAudio.muted = isMuted }, [isMuted])
 
@@ -183,7 +185,7 @@ function App() {
           lastDetectionMsRef.current = now
           inferenceMsRef.current = result.inferenceMs || 0
 
-          const isMirrored = false // the picture is always shown as the camera sees it (no mirror flip)
+          const isMirrored = displayOptionsRef.current.mirror
           const rawPoses = result.poseLandmarks || []
           const nextSmooth = smootherRef.current.update(rawPoses, dt, now)
           smoothedRef.current = nextSmooth
@@ -252,7 +254,7 @@ function App() {
         }
         const now = performance.now()
         const context = canvas.getContext('2d')
-        const renderMirror = false
+        const renderMirror = displayOptionsRef.current.mirror
         const dt = Math.min(0.05, Math.max(0, (now - previousRender) / 1000))
         previousRender = now
 
@@ -547,7 +549,7 @@ function App() {
           <div className={`camera-stage ${maximized ? 'is-maximized' : ''}`}>
             <video
               ref={videoRef}
-              className="camera-video"
+              className={`camera-video ${mirror ? 'mirrored' : ''}`}
               playsInline
               muted
               aria-label="Camera or uploaded video"
